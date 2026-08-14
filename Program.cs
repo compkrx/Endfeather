@@ -13,16 +13,12 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace Feathercord;
 
-// Feathercord — the absolute-lightest Discord client.
-// It is a thin native window over the *shared* WebView2 runtime already on the
-// machine (no bundled Chromium, unlike Electron/Vesktop). It just loads the real
-// Discord web client, so chat / voice / video / screenshare / notifications all
-// work for free. No Rich Presence, no push-to-talk — by design.
-static class Program
+// Feathercord. A Discord client for Windows over the shared WebView2 runtime
+// already on the machine. No bundled Chromium. Loads Discord's unmodified web
+// client. No Rich Presence, no push-to-talk.
 {
-    // Single-instance plumbing: the mutex marks "an instance is running"; the event is
-    // how a second launch tells the first one "show yourself". Both are session-local.
-    public const string ShowEventName = @"Local\Feathercord_ShowWindow";
+    // Single instance: the mutex marks that one is running, the event tells it to
+    // show itself. Both session-local.
     const string MutexName = @"Local\Feathercord_SingleInstance";
 
     [STAThread]
@@ -31,9 +27,8 @@ static class Program
         using var instanceLock = new Mutex(initiallyOwned: true, MutexName, out bool isFirstInstance);
         if (!isFirstInstance)
         {
-            // Already running (likely parked in the tray). Don't cold-start a second
-            // process against the same profile — poke the live one awake and bail.
-            try
+            // Already running, probably parked in the tray. Signal it and exit rather than
+            // starting a second process against the same profile.
             {
                 using var show = EventWaitHandle.OpenExisting(ShowEventName);
                 show.Set();
@@ -45,9 +40,8 @@ static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        // --tray: start parked in the tray (used by the "Start with Windows" entry),
-        // so boot-time launches load Discord in the background without opening a window.
-        Application.Run(new MainForm(startInTray: Array.IndexOf(args, "--tray") >= 0));
+        // --tray starts parked. Used by the Start with Windows entry so a boot launch
+        // loads Discord without opening a window.
     }
 }
 
@@ -55,28 +49,16 @@ class MainForm : Form
 {
     const string StartUrl = "https://discord.com/app";
 
-    // Perf lever: emulate `prefers-reduced-motion: reduce` so Discord drops most of
-    // its animations/transitions. On a weak/integrated GPU this noticeably smooths
-    // scrolling and typing (less continuous compositing). Flip to false to restore
-    // the full animated look.
-    const bool ReduceMotion = true;
+    // Emulate prefers-reduced-motion so Discord drops most of its animation. Less
+    // compositing, which matters on an integrated GPU. Set false to keep it.
 
-    // De-bloat (network): block Discord's telemetry (science/metrics/sentry) at the
-    // HTTP layer — these requests never leave the machine. This is a privacy /
-    // background-noise win more than a speed one: analytics are lazy / fire-and-forget,
-    // so this stops chatter rather than making rendering faster. Robust — these
-    // endpoint paths almost never change.
-    const bool BlockBloat = true;
+    // Block Discord telemetry at the HTTP layer. These calls are fire-and-forget,
+    // so this is a privacy change rather than a speed one.
 
-    // De-bloat (cosmetic): hide the Quests button in the UI via injected CSS.
-    // Off by default — Quests work normally. Best-effort if enabled — it targets
-    // stable `aria-label` hooks, not Discord's hashed class names, but a future
-    // Discord redesign could still need this tweaked. This is the one part that
-    // crosses from "vanilla wrapper" into Vencord-style territory.
-    const bool HideQuests = false;
+    // Hide the Quests button with injected CSS. Off by default. Targets aria-label
+    // rather than hashed class names, so a redesign could break it.
 
-    // Telemetry / bloat endpoints answered locally with an empty 204 so they no-op.
-    static readonly string[] BlockPatterns =
+    // Answered locally with an empty 204.
     {
         "*/api/*/science*",            // behavioural analytics firehose
         "*/api/*/metrics*",            // client perf-metrics reporting
@@ -85,14 +67,12 @@ class MainForm : Form
         "*/api/*/users/@me/contacts*", // contact-list upload ("find your friends")
         "*friend-finder*",             // contact-sync friend finder
         "*friend-suggestions*",        // suggested-friends feed
-        // To also nuke Quests, add: "*/api/*/quests*" (and set HideQuests = true)
-    };
+        // For Quests too, add "*/api/*/quests*" and set HideQuests = true.
 
-    // Injected at document-create: hides Quests UI without touching Discord's code.
-    const string HideBloatScript = @"
+    // Injected at document-create, before page scripts.
 (function () {
   const css = `
-    /* Feathercord de-bloat — hide Quests. Add more selectors below if wanted. */
+    /* Hide Quests. Add selectors below if wanted. */
     [aria-label*=""Quest"" i] { display: none !important; }
   `;
   const style = document.createElement('style');
@@ -100,8 +80,7 @@ class MainForm : Form
   (document.head || document.documentElement).appendChild(style);
 })();";
 
-    // Persistent profile (login/session survives restarts) lives here.
-    static readonly string DataDir = Path.Combine(
+    // Persistent profile. Login survives restarts.
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Feathercord");
 
     readonly WebView2 _web = new() { Dock = DockStyle.Fill };
@@ -116,14 +95,11 @@ class MainForm : Form
     public MainForm(bool startInTray)
     {
         _startInTray = startInTray;
-        // Kick off the slow part (spinning up the WebView2 browser environment) right
-        // away so it runs concurrently with WinForms building the window, instead of
-        // only starting once the form has already loaded.
-        Directory.CreateDirectory(DataDir);
+        // Start the WebView2 environment here so it warms up while WinForms builds the
+        // window, rather than after the form has loaded.
         _envTask = CreateEnvironmentAsync();
 
-        // Second launches signal this event instead of starting a duplicate process.
-        _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
+        // Second launches signal this instead of starting a process.
 
         Text = "Feathercord";
         Icon = MakeAppIcon();
@@ -133,10 +109,8 @@ class MainForm : Form
         Bounds = LoadBounds();
         if (_startInTray)
         {
-            // Boot launch: come up minimized + off the taskbar (effectively invisible)
-            // so WebView2 can initialise with a live window handle, then InitAsync
-            // fully hides the form once the browser is up.
-            WindowState = FormWindowState.Minimized;
+            // Boot launch: minimized and off the taskbar so WebView2 initialises with a live
+            // window handle. InitAsync hides the form once the browser is up.
             ShowInTaskbar = false;
         }
         Controls.Add(_web);
@@ -147,13 +121,9 @@ class MainForm : Form
 
     static Task<CoreWebView2Environment> CreateEnvironmentAsync()
     {
-        // Browser-engine flags:
-        //  - autoplay: let call ringtones / notification sounds play before you click in.
-        //  - disk-cache-size: HARD CAP the HTTP cache (~100 MB) so the profile can never
-        //    balloon into the multi-GB cruft that bogs down a long-lived profile. The cache
-        //    still works (fast loads) — it just self-evicts once it hits the ceiling, so it
-        //    never accumulates without bound. Login/settings (cookies/IndexedDB) are untouched.
-        const long cacheCapBytes = 100L * 1024 * 1024; // 100 MB
+        // autoplay: ringtones and notification sounds play before the window is focused.
+        // disk-cache-size: cap the HTTP cache at 100 MB so the profile self-evicts
+        // instead of growing without bound. Cookies and IndexedDB are untouched.
         var browserArgs = string.Join(" ",
             "--autoplay-policy=no-user-gesture-required",
             $"--disk-cache-size={cacheCapBytes}");
@@ -161,11 +131,8 @@ class MainForm : Form
         return CoreWebView2Environment.CreateAsync(null, DataDir, opts);
     }
 
-    // Closing the window parks Feathercord in the tray instead of quitting, so the
-    // Discord web app stays warm in memory and reopening is *instant* — no reload,
-    // no cold start. Pings still arrive while it's parked. Quit fully from the tray
-    // menu (that frees the renderer's RAM).
-    void OnFormClosing(object? sender, FormClosingEventArgs e)
+    // Closing parks in the tray instead of quitting, so the page stays warm and
+    // pings still arrive. Quit from the tray menu to free the renderer.
     {
         if (!_reallyClose && e.CloseReason == CloseReason.UserClosing)
         {
@@ -173,10 +140,7 @@ class MainForm : Form
             SaveBounds();
             Hide();
             ShowInTaskbar = false;
-            // Parked: tell Chromium to trim its heaps. The page (and the gateway
-            // websocket, so pings still arrive) stays alive — this just gives most of
-            // the renderer's RAM back while nobody is looking at it.
-            if (_web.CoreWebView2 is { } core)
+            // Parked: trim Chromium's heaps. The page and gateway socket stay alive.
                 core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
             return;
         }
@@ -198,9 +162,8 @@ class MainForm : Form
         };
         startup.CheckedChanged += (_, _) => SetStartup(startup.Checked);
         menu.Items.Add(startup);
-        // Wipes the HTTP/CacheStorage caches only — cookies/localStorage/IndexedDB
-        // (where the Discord login lives) are untouched, then the page reloads fresh.
-        menu.Items.Add("Clear cache (keeps login)", null, async (_, _) => await ClearCacheAsync());
+        // HTTP and CacheStorage caches only. Cookies, localStorage and IndexedDB, where
+        // the login lives, are left alone.
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => { _reallyClose = true; Close(); });
         _tray = new NotifyIcon { Icon = Icon, Text = "Feathercord", Visible = true, ContextMenuStrip = menu };
@@ -220,14 +183,10 @@ class MainForm : Form
 
     async Task InitAsync()
     {
-        // While the form was being built, the environment was already warming up
-        // (started in the constructor) — by now this await is usually a no-op.
-        _env = await _envTask;
+        // Started warming in the constructor, so this await is usually a no-op.
         await _web.EnsureCoreWebView2Async(_env);
 
-        // Now that the window exists, listen for "show yourself" pokes from second
-        // launches of the exe (single-instance: they signal this event and exit).
-        _showWait = ThreadPool.RegisterWaitForSingleObject(
+        // Listen for the signal a second launch sends.
             _showEvent,
             (_, _) => BeginInvoke(RestoreFromTray),
             null, Timeout.Infinite, executeOnlyOnce: false);
@@ -239,25 +198,19 @@ class MainForm : Form
         c.Settings.IsSwipeNavigationEnabled = false; // touchpad back-swipe would nuke the loaded app
         c.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark; // no white flash on transient pages
 
-        // De-bloat: kill telemetry + Quests at the network layer.
-        if (BlockBloat)
+        // Telemetry and Quests, at the network layer.
         {
             foreach (var pat in BlockPatterns)
                 c.AddWebResourceRequestedFilter(pat, CoreWebView2WebResourceContext.All);
             c.WebResourceRequested += (_, e) =>
-                // Only filtered (bloat) URLs reach this handler — no-op them all.
-                e.Response = _env!.CreateWebResourceResponse(null, 204, "No Content", "");
+                // Only filtered URLs reach this handler.
         }
 
-        // De-bloat: hide the Quests button (cosmetic, runs before page scripts).
-        if (HideQuests)
+        // Hide the Quests button, before page scripts run.
             await c.AddScriptToExecuteOnDocumentCreatedAsync(HideBloatScript);
 
-        // Crash recovery: a renderer that dies or hangs (OOM, GPU hiccup — most likely
-        // while parked in the tray for days) gets reloaded instead of leaving a dead
-        // grey pane. If the whole browser process exits, this CoreWebView2 is
-        // unrecoverable — relaunch the app (delayed so the mutex is free by then).
-        c.ProcessFailed += (_, e) =>
+        // A renderer that dies or hangs gets reloaded. If the browser process exits the
+        // CoreWebView2 is unrecoverable, so relaunch, delayed so the mutex is free.
         {
             switch (e.ProcessFailedKind)
             {
@@ -273,7 +226,7 @@ class MainForm : Form
                             $"/c timeout /t 2 /nobreak >nul & start \"\" \"{Application.ExecutablePath}\"{trayArg}")
                         { CreateNoWindow = true, UseShellExecute = false });
                     }
-                    catch { /* can't relaunch — just exit cleanly below */ }
+                    catch { /* cannot relaunch, exit cleanly below */ }
                     _reallyClose = true;
                     Close();
                     break;
@@ -291,18 +244,15 @@ class MainForm : Form
         if (ReduceMotion)
         {
             await ApplyReducedMotion(c);
-            // Re-assert after each navigation in case the emulated media gets reset.
-            c.NavigationCompleted += async (_, _) => await ApplyReducedMotion(c);
+            // Re-assert after navigation in case the emulated media resets.
         }
 
         c.Navigate(StartUrl);
 
         if (_startInTray)
         {
-            Hide(); // browser is up — disappear into the tray like a normal close-to-tray
-            // Once Discord has loaded (websocket connected, pings flowing), trim the
-            // renderer's RAM, same as parking via the close button.
-            void OnFirstLoad(object? s, CoreWebView2NavigationCompletedEventArgs a)
+            Hide(); // browser is up, disappear into the tray
+            // Discord has loaded and the socket is up, so trim the renderer as when parked.
             {
                 c.NavigationCompleted -= OnFirstLoad;
                 if (!Visible) c.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
@@ -311,8 +261,7 @@ class MainForm : Form
         }
     }
 
-    // Auto-allow the things a Discord client needs so you never see a permission popup.
-    static void GrantMediaPermissions(object? sender, CoreWebView2PermissionRequestedEventArgs e)
+    // Granted up front so no permission prompt appears.
     {
         switch (e.PermissionKind)
         {
@@ -334,14 +283,12 @@ class MainForm : Form
 
         if (!internalPopout)
         {
-            // A link someone posted -> open it in the real browser, not in here.
-            e.Handled = true;
+            // A posted link. Open it in the real browser.
             try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { /* ignore */ }
             return;
         }
 
-        // A Discord popout (e.g. voice/video pop-out) -> small in-app window, same session.
-        var deferral = e.GetDeferral();
+        // A Discord pop-out. Small in-app window, same session.
         var popup = new PopupForm(_env!, completed =>
         {
             e.NewWindow = completed; // WebView2 navigates this for us
@@ -355,10 +302,8 @@ class MainForm : Form
     Icon? _badgeIcon;
     int _badgeCount;
 
-    // Discord's web title carries the ping count — "(3) Discord | ..." — and keeps
-    // updating while parked (the page is alive), so the tray badge needs no API
-    // tricks: just mirror the title. Vanilla-safe.
-    void UpdateTrayBadge(string? title)
+    // Discord's page title carries the ping count, "(3) Discord | ...", and keeps
+    // updating while parked, so the badge mirrors the title.
     {
         var m = Regex.Match(title ?? "", @"^\((\d+)\)");
         int count = m.Success ? int.Parse(m.Groups[1].Value) : 0;
@@ -399,15 +344,13 @@ class MainForm : Form
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString(label, f, Brushes.White, new RectangleF(r.X, r.Y, r.Width, r.Height), sf);
         }
-        // GetHicon leaks a GDI handle unless explicitly destroyed; Clone() gives us an
-        // independent Icon so we can free the handle immediately (badge redraws often).
-        var h = bmp.GetHicon();
+        // GetHicon leaks a GDI handle unless destroyed. Clone gives an independent Icon
+        // so the handle can be freed immediately; the badge redraws often.
         try { using var tmp = Icon.FromHandle(h); return (Icon)tmp.Clone(); }
         finally { DestroyIcon(h); }
     }
 
-    // ---- start with Windows (HKCU Run key — per-user, no admin needed) ----
-
+    // ---- start with Windows (HKCU Run key, per-user, no admin) ----
     const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
     static bool IsStartupEnabled()
@@ -428,7 +371,7 @@ class MainForm : Form
             if (on) k.SetValue("Feathercord", $"\"{Application.ExecutablePath}\" --tray");
             else k.DeleteValue("Feathercord", throwOnMissingValue: false);
         }
-        catch { /* registry write denied — toggle just won't stick */ }
+        catch { /* registry write denied, the toggle will not stick */ }
     }
 
     // ---- window bounds persistence ----
@@ -485,8 +428,7 @@ class MainForm : Form
 
     static Icon MakeAppIcon()
     {
-        // Prefer the shipped app.ico (next to the exe); fall back to a drawn glyph.
-        try
+        // Prefer the shipped app.ico next to the exe, else draw a glyph.
         {
             var ico = Path.Combine(AppContext.BaseDirectory, "app.ico");
             if (File.Exists(ico)) return new Icon(ico, 256, 256);
@@ -521,9 +463,7 @@ class MainForm : Form
     }
 }
 
-// Minimal child window used only for Discord's own pop-outs. Shares the parent's
-// WebView2 environment so you stay logged in.
-class PopupForm : Form
+// Child window for Discord's pop-outs. Shares the parent's WebView2 environment.
 {
     readonly WebView2 _web = new() { Dock = DockStyle.Fill };
 
