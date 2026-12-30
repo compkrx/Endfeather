@@ -213,6 +213,7 @@ class MainForm : Form
         Controls.Add(_web);
         SetupTray();
         Load += async (_, _) => await InitAsync();
+        Shown += (_, _) => AnnounceUpdate();
         FormClosing += OnFormClosing;
     }
 
@@ -286,6 +287,21 @@ class MainForm : Form
         _restoreMaximized = max;
         Activate();
         BringToFront();
+    }
+
+    // After an update (by the app itself, Scoop or a manual download), say so once,
+    // and link to what changed. Silent on a first install.
+    void AnnounceUpdate()
+    {
+        var file = Path.Combine(DataDir, "last-version.txt");
+        var now = AppUpdater.CurrentVersionText;
+        string? before = null;
+        try { if (File.Exists(file)) before = File.ReadAllText(file).Trim(); } catch { }
+        try { Directory.CreateDirectory(DataDir); File.WriteAllText(file, now); } catch { }
+        if (Util.ParseVersion(before) is not { } was || !Util.IsNewer(now, was)) return;
+        Log.Info($"Updated from {before} to {now}");
+        Notify($"Updated from {before} to {now}. Click to see what's new.", ToolTipIcon.Info,
+            onClick: () => OpenUrl($"https://github.com/{AppUpdater.Repo}/releases/tag/v{now}"));
     }
 
     // ---- tray menu ----

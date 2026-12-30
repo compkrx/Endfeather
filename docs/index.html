@@ -104,6 +104,10 @@
   .cols p { margin: 0 0 1rem; }
   .cols p:last-child { margin-bottom: 0; }
 
+  .news { margin: 0 0 1.25rem; padding-left: 1.1rem; }
+  .news li { padding-left: 0.25rem; margin-bottom: 0.75rem; }
+  .news li::marker { color: var(--plum); }
+  .news code { font-size: 0.9em; background: var(--white); padding: 0.05em 0.3em; border-radius: 4px; }
   .features { list-style: none; margin: 0; padding: 0; }
   .features li { padding: 0 0 1.25rem; }
   .features li:last-child { padding-bottom: 0; }
@@ -187,6 +191,16 @@
     </div>
   </header>
 
+  <section id="news" hidden>
+    <div class="cols">
+      <h2 id="news-title">What's new</h2>
+      <div>
+        <ul class="news" id="news-list"></ul>
+        <p class="meta"><a id="news-all" href="https://github.com/compkrx/Endfeather/blob/main/CHANGELOG.md">Every version's changes</a></p>
+      </div>
+    </div>
+  </section>
+
   <section>
     <div class="cols">
       <h2>What you get</h2>
@@ -263,6 +277,7 @@
       document.getElementById("dl-meta").innerHTML =
         `Version ${rel.tag_name.replace(/^v/, "")}, ${mb} MB, for Windows 10 or 11 (64-bit)<br>` +
         `<a href="${rel.html_url}">Release notes</a> and <a href="https://github.com/compkrx/Endfeather">source on GitHub</a>`;
+      showNews(rel);
       const sums = rel.assets.find(a => a.name === "SHA256SUMS");
       if (sums) {
         const line = document.getElementById("sha-line");
@@ -270,6 +285,26 @@
       }
     })
     .catch(() => {});
+
+  // The release notes are the CHANGELOG.md section: "- " bullets, wrapped lines
+  // indented under them, and **bold**, *italic*, `code`. Escape first, then format.
+  function showNews(rel) {
+    const esc = t => t.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const inline = t => esc(t)
+      .replace(/``\s?(.+?)\s?``|`([^`]+)`/g, (_, a, b) => `<code>${a ?? b}</code>`)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*(.+?)\*/g, "<em>$1</em>");
+    const items = [];
+    for (const line of (rel.body || "").split(/\r?\n/)) {
+      if (/^- /.test(line)) items.push(line.slice(2));
+      else if (/^\s+\S/.test(line) && items.length) items[items.length - 1] += " " + line.trim();
+      else if (line.trim()) break; // the "All changes" link and anything after
+    }
+    if (!items.length) return;
+    document.getElementById("news-title").textContent = `What's new in ${rel.tag_name.replace(/^v/, "")}`;
+    document.getElementById("news-list").innerHTML = items.map(i => `<li>${inline(i)}</li>`).join("");
+    document.getElementById("news").hidden = false;
+  }
 </script>
 </body>
 </html>

@@ -29,6 +29,8 @@ scoop install endfeather
 
 To publish a release, push a tag such as `v1.2.0`. The `release` workflow builds the
 single-file exe, attaches it with its SHA256SUMS and updates the Scoop manifest.
+The release notes are that version's section of `CHANGELOG.md`, so add one before
+tagging; the release fails without it.
 
 ## Build
 

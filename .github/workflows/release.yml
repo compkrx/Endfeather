@@ -14,6 +14,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the "all changes" link
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
@@ -32,12 +34,21 @@ jobs:
         run: |
           $h = (Get-FileHash out/Endfeather.exe -Algorithm SHA256).Hash.ToLower()
           "$h  Endfeather.exe" | Out-File -Encoding ascii out/SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $notes = & ./scripts/changelog-section.ps1 $v
+          if (-not $notes) { throw "Add a '## $v' section to CHANGELOG.md before tagging." }
+          $prev = git describe --tags --abbrev=0 "${{ github.ref_name }}^" 2>$null
+          if ($prev) { $notes += "`n`nAll changes: https://github.com/${{ github.repository }}/compare/$prev...${{ github.ref_name }}" }
+          $notes | Out-File -Encoding utf8NoBOM out/NOTES.md
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "${{ github.ref_name }}" out/Endfeather.exe out/SHA256SUMS
-          --title "Endfeather ${{ github.ref_name }}" --generate-notes
+          --title "Endfeather ${{ github.ref_name }}" --notes-file out/NOTES.md
       - name: Update Scoop manifest
         shell: pwsh
         run: |

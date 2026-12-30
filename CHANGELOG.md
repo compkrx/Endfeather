@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0
+
+- After an update, Endfeather tells you once which version it moved to. Click the
+  notification to see what changed. It stays quiet on a first install.
+- Release notes on GitHub now list the actual changes, from this changelog, instead
+  of only a link. Older releases were filled in too.
+- The website shows what's new in the latest version.
+
 ## 1.7.0
 
 - Endfeather remembers if its window was maximized, both when you reopen it from the

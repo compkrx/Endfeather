@@ -9,7 +9,7 @@
     <AssemblyName>Endfeather</AssemblyName>
     <RootNamespace>Endfeather</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.7.0</Version>
+    <Version>1.8.0</Version>
     <Product>Endfeather</Product>
     <!-- Keep the published output lean: no extra language resource folders -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
