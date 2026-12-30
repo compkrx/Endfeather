@@ -243,7 +243,29 @@ readonly record struct Hotkey(Keys Key, bool Ctrl, bool Alt, bool Shift, bool Wi
         or Keys.Alt or Keys.Menu or Keys.LMenu or Keys.RMenu or Keys.LWin or Keys.RWin or Keys.Modifiers;
 
     public override string ToString() =>
-        (Ctrl ? "Ctrl+" : "") + (Alt ? "Alt+" : "") + (Shift ? "Shift+" : "") + (Win ? "Win+" : "") + Key;
+        (Ctrl ? "Ctrl+" : "") + (Alt ? "Alt+" : "") + (Shift ? "Shift+" : "") + (Win ? "Win+" : "") + KeyName(Key);
+
+    // How a key is written: the symbol on it where ParseKey reads that back.
+    static string KeyName(Keys k) => k switch
+    {
+        >= Keys.D0 and <= Keys.D9 => ((char)('0' + (k - Keys.D0))).ToString(),
+        Keys.Oemtilde => "`",
+        Keys.OemMinus => "-",
+        Keys.Oemplus => "=",
+        Keys.OemOpenBrackets => "[",
+        Keys.OemCloseBrackets => "]",
+        Keys.OemSemicolon => ";",
+        Keys.OemQuotes => "'",
+        Keys.Oemcomma => ",",
+        Keys.OemPeriod => ".",
+        Keys.OemQuestion => "/",
+        Keys.OemBackslash => "\\",
+        Keys.Escape => "Esc",
+        Keys.Next => "PageDown",
+        Keys.Prior => "PageUp",
+        Keys.Capital => "CapsLock",
+        _ => k.ToString(),
+    };
 
     // The DOM KeyboardEvent "key" and "code" for this key, for synthetic key events.
     public (string key, string code) DomNames()

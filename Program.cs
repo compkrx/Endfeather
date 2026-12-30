@@ -361,7 +361,8 @@ class MainForm : Form
             return Task.CompletedTask;
         }));
         settings.DropDownItems.Add(new ToolStripSeparator());
-        settings.DropDownItems.Add("Edit settings file (hotkeys, push to talk, proxy)…", null, (_, _) => EditSettingsFile());
+        settings.DropDownItems.Add("Keys (show/hide, mute, deafen, push to talk)…", null, (_, _) => EditKeys());
+        settings.DropDownItems.Add("Edit settings file (proxy and more)…", null, (_, _) => EditSettingsFile());
         settings.DropDownItems.Add("Open data folder", null, (_, _) => OpenUrl(DataDir));
         menu.Items.Add(settings);
 
@@ -411,6 +412,33 @@ class MainForm : Form
             _settings.Save();
         };
         return item;
+    }
+
+    bool _keysOpen;
+
+    void EditKeys()
+    {
+        if (_keysOpen || _web.CoreWebView2 is not { } c) return;
+        _keysOpen = true;
+        // Let the dialog hear Endfeather's own keys instead of triggering them.
+        ClearHotkeys();
+        try
+        {
+            using var form = new KeysForm(_settings);
+            if (form.ShowDialog() == DialogResult.OK)
+            {
+                _settings.ShowHideHotkey = form.ShowHide;
+                _settings.MuteHotkey = form.Mute;
+                _settings.DeafenHotkey = form.Deafen;
+                _settings.PushToTalkKey = form.PushToTalk;
+                _settings.Save();
+            }
+        }
+        finally
+        {
+            _keysOpen = false;
+            SetupHotkeys(c);
+        }
     }
 
     void EditSettingsFile()
@@ -649,8 +677,21 @@ class MainForm : Form
 
     // ---- hotkeys ----
 
+    void ClearHotkeys()
+    {
+        if (IsHandleCreated)
+            foreach (var id in _hotkeys.Keys) Native.UnregisterHotkey(Handle, id);
+        _hotkeys.Clear();
+        _hotkeySpecs.Clear();
+        _ptt?.Dispose();
+        _ptt = null;
+        _pttSentDown = false;
+    }
+
+    // Safe to call again after the keys change: it starts from nothing each time.
     void SetupHotkeys(CoreWebView2 c)
     {
+        ClearHotkeys();
         RegisterHotkey("ShowHideHotkey", _settings.ShowHideHotkey, () =>
         {
             if (Visible && Native.GetForegroundWindow() == Handle) Park();

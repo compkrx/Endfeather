@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+
+- **Keys window.** *Settings > Keys…* in the tray sets the show/hide, mute, deafen and
+  push-to-talk keys by pressing them, and applies them straight away. No more editing
+  the settings file and restarting.
+- Keys are written the way they look: `` ` ``, `-`, `5` instead of `Oem3`, `OemMinus`,
+  `D5`. Old spellings still work.
+
 ## 1.5.0
 
 - **Global mute and deafen keys.** Set `MuteHotkey` and `DeafenHotkey` in the

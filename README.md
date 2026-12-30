@@ -83,6 +83,9 @@ Most settings are in the tray menu under **Settings**. All of them are saved in
 `%LocalAppData%\Endfeather\settings.json`, which **Settings > Edit settings file**
 opens. Choose **Restart** afterwards to apply your edits.
 
+To set the show/hide, mute, deafen and push-to-talk keys, use **Settings > Keys…**:
+click a box and press the key. Changes there apply straight away.
+
 | Key | Default | What it does |
 | --- | --- | --- |
 | `ReduceMotion` | `true` | Tells Discord to cut most animation. |
@@ -109,8 +112,8 @@ opens. Choose **Restart** afterwards to apply your edits.
 Discord's web app only hears push-to-talk while it has focus. To make it work
 everywhere:
 
-1. Set `PushToTalkKey` to a key, such as `"F13"`, `"CapsLock"` or ``"Ctrl+`"``, and
-   restart Endfeather.
+1. In the tray, open **Settings > Keys…** and press your key in the *Push to talk* box,
+   such as F13, Caps Lock or Ctrl+`.
 2. In Discord, go to **Settings > Voice & Video**, choose **Push to Talk** and record
    the same key.
 
