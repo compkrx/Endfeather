@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1
+
+- Turning *Show game activity* off and on again now reconnects Endcord's plugin to
+  the new bridge, instead of leaving game activity silently stopped until a reload.
+- Fixed a race between the game detector's scan and shutdown.
+
 ## 1.4.0
 
 - **Windows notifications.** Discord's notifications now come from Endfeather's tray

@@ -37,6 +37,7 @@ sealed class GameDetector : IDisposable
     readonly Action<string, JsonObject?, int?> _report;
     readonly CancellationTokenSource _cts = new();
     readonly Dictionary<string, (int Pid, long StartMs)> _running = new();
+    readonly object _gate = new(); // _running is touched by the scan loop and by Dispose
     Index? _index;
 
     public GameDetector(Action<string, JsonObject?, int?> report) => _report = report;
@@ -46,8 +47,11 @@ sealed class GameDetector : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
-        foreach (var id in _running.Keys.ToList()) _report("detect-" + id, null, null);
-        _running.Clear();
+        lock (_gate)
+        {
+            foreach (var id in _running.Keys.ToList()) _report("detect-" + id, null, null);
+            _running.Clear();
+        }
     }
 
     async Task RunAsync()
@@ -81,25 +85,29 @@ sealed class GameDetector : IDisposable
             }
         }
 
-        foreach (var (id, hit) in seen)
+        lock (_gate)
         {
-            if (_running.ContainsKey(id)) continue;
-            var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            _running[id] = (hit.Pid, start);
-            _report("detect-" + id, new JsonObject
+            if (_cts.IsCancellationRequested) return;
+            foreach (var (id, hit) in seen)
             {
-                ["application_id"] = id,
-                ["name"] = hit.App.Name,
-                ["type"] = 0,
-                ["timestamps"] = new JsonObject { ["start"] = start },
-                ["flags"] = 0,
-            }, hit.Pid);
-        }
-        foreach (var id in _running.Keys.Where(k => !seen.ContainsKey(k)).ToList())
-        {
-            var pid = _running[id].Pid;
-            _running.Remove(id);
-            _report("detect-" + id, null, pid);
+                if (_running.ContainsKey(id)) continue;
+                var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                _running[id] = (hit.Pid, start);
+                _report("detect-" + id, new JsonObject
+                {
+                    ["application_id"] = id,
+                    ["name"] = hit.App.Name,
+                    ["type"] = 0,
+                    ["timestamps"] = new JsonObject { ["start"] = start },
+                    ["flags"] = 0,
+                }, hit.Pid);
+            }
+            foreach (var id in _running.Keys.Where(k => !seen.ContainsKey(k)).ToList())
+            {
+                var pid = _running[id].Pid;
+                _running.Remove(id);
+                _report("detect-" + id, null, pid);
+            }
         }
     }
 

@@ -307,7 +307,8 @@ class MainForm : Form
         {
             _settings.RichPresence = on;
             SetRichPresenceBridge(on);
-            if (_web.CoreWebView2 is { } c) await SyncRichPresencePlugin(c);
+            // A fresh bridge needs the plugin to reconnect.
+            if (_web.CoreWebView2 is { } c) await SyncRichPresencePlugin(c, reconnect: on);
         }));
         settings.DropDownItems.Add(Toggle("Detect games automatically", _settings.DetectGames, on =>
         {
@@ -619,10 +620,11 @@ class MainForm : Form
 
     // Turns Endcord's arRPC plugin on or off to match the setting, once Discord's
     // modules have loaded. Does nothing when Endcord isn't loaded.
-    async Task SyncRichPresencePlugin(CoreWebView2 c)
+    async Task SyncRichPresencePlugin(CoreWebView2 c, bool reconnect = false)
     {
         if (!Endcord.Enabled) return;
         var want = _settings.RichPresence ? "true" : "false";
+        var restart = reconnect ? "true" : "false";
         var script = $$"""
             (async () => {
               const name = {{JsonSerializer.Serialize(RpcPluginName)}};
@@ -634,6 +636,8 @@ class MainForm : Form
               if (!!window.Endcord.Settings.plugins[name]?.enabled !== {{want}}) P.setPluginEnabled(name, {{want}});
               // Enabled but not running yet (Endcord defers some plugins): start it now.
               else if ({{want}} && !P.plugins[name].started) P.startPlugin(P.plugins[name]);
+              // Already running but connected to a bridge that's gone: reconnect.
+              else if ({{want}} && {{restart}}) { P.stopPlugin(P.plugins[name]); P.startPlugin(P.plugins[name]); }
             })();
             """;
         try { await c.ExecuteScriptAsync(script); } catch { /* page navigating away */ }
