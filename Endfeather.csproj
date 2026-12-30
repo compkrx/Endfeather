@@ -6,11 +6,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <AssemblyName>Feathercord</AssemblyName>
-    <RootNamespace>Feathercord</RootNamespace>
+    <AssemblyName>Endfeather</AssemblyName>
+    <RootNamespace>Endfeather</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
-    <Product>Feathercord</Product>
+    <Version>1.1.0</Version>
+    <Product>Endfeather</Product>
     <!-- Keep the published output lean: no extra language resource folders -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- Skip loading ICU at startup; Discord's web app handles its own localisation -->
