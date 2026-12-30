@@ -555,6 +555,8 @@ class MainForm : Form
         {
             var ico = Path.Combine(AppContext.BaseDirectory, "app.ico");
             if (File.Exists(ico)) return new Icon(ico, 256, 256);
+            // Single-file release: the icon is embedded in the exe itself.
+            if (Icon.ExtractAssociatedIcon(Application.ExecutablePath) is { } embedded) return embedded;
         }
         catch { /* fall through to drawn icon */ }
 

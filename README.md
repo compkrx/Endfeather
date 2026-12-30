@@ -9,6 +9,16 @@ It keeps Feathercord's small footprint: tray parking, telemetry blocking, an unr
 badge, and so on. On top of that it loads Endcord's plugins, themes and settings
 panel into Discord.
 
+## Download
+
+Get `Endfeather.exe` from the [website](https://compkrx.github.io/Endfeather/) or the
+[latest release](https://github.com/compkrx/Endfeather/releases/latest). It needs the
+[.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). The exe
+isn't code-signed, so SmartScreen may ask you to confirm the first time you run it.
+
+To publish a release, push a tag such as `v1.2.0`. The `release` workflow builds the
+single-file exe and attaches it with its SHA256SUMS.
+
 ## Build
 
 You need Windows 10 or 11 with the WebView2 runtime (it ships with Windows) and the
