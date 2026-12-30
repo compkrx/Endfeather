@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0
+
+- **Global mute and deafen keys.** Set `MuteHotkey` and `DeafenHotkey` in the
+  settings file (for example `"F14"` or `"Ctrl+Alt+M"`) to toggle them from anywhere,
+  even in a game. Endfeather presses Discord's own Ctrl+Shift+M / Ctrl+Shift+D for you.
+- Fixed: the show/hide hotkey only worked once per launch. Showing or parking the
+  window recreated it, and Windows dropped the hotkey with the old window. Hotkeys
+  are now registered again whenever that happens.
+
 ## 1.4.1
 
 - Turning *Show game activity* off and on again now reconnects Endcord's plugin to

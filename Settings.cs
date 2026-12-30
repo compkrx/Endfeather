@@ -28,6 +28,11 @@ sealed class Settings
     // Show or hide the window from anywhere. Empty to turn off.
     public string ShowHideHotkey { get; set; } = "Ctrl+Alt+Shift+D";
 
+    // Toggle mute / deafen from anywhere, even in a game. Empty to turn off.
+    // Examples: "Ctrl+Alt+M", "F14".
+    public string MuteHotkey { get; set; } = "";
+    public string DeafenHotkey { get; set; } = "";
+
     // Experimental: hold this key anywhere in Windows to talk, even when Endfeather
     // isn't focused. Set the same key as Push to Talk in Discord's voice settings.
     // Empty to turn off. Examples: "F13", "CapsLock", "Ctrl+`".
@@ -110,6 +115,8 @@ sealed class Settings
         if (double.IsNaN(s.Zoom) || s.Zoom < 0.25 || s.Zoom > 5) s.Zoom = 1.0;
         s.ShowHideHotkey ??= "";
         s.PushToTalkKey ??= "";
+        s.MuteHotkey ??= "";
+        s.DeafenHotkey ??= "";
         s.Proxy = IsSafeProxy(s.Proxy) ? s.Proxy.Trim() : "";
         return s;
     }

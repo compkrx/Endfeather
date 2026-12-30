@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -131,7 +132,10 @@ class MainForm : Form
 {
     public const string AppName = "Endfeather";
     const string Website = "https://compkrx.github.io/Endfeather/";
-    const int ShowHideHotkeyId = 1;
+    // Global hotkeys. Windows ties them to a window handle, and WinForms recreates the
+    // handle when ShowInTaskbar changes, so they are re-registered on every new handle.
+    readonly List<(string Setting, Hotkey Key, Action Action)> _hotkeySpecs = new();
+    readonly Dictionary<int, Action> _hotkeys = new();
 
     // Answered locally with an empty 204 while BlockTelemetry is on.
     static readonly string[] BlockPatterns =
@@ -172,7 +176,6 @@ class MainForm : Form
     RpcBridge? _rpc;
     GameDetector? _games;
     bool _pttSentDown;
-    bool _hotkeyRegistered;
     AppUpdater.Release? _pendingRelease;
     bool _reallyClose;
     readonly bool _startInTray;
@@ -237,7 +240,7 @@ class MainForm : Form
             return;
         }
         SaveBounds();
-        if (_hotkeyRegistered) Native.UnregisterHotkey(Handle, ShowHideHotkeyId);
+        foreach (var id in _hotkeys.Keys) Native.UnregisterHotkey(Handle, id);
         _ptt?.Dispose();
         _games?.Dispose();
         _rpc?.Dispose();
@@ -577,6 +580,7 @@ class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        if (_hotkeySpecs.Count > 0) RegisterHotkeysWithWindows(reportFailures: false);
         int dark = 1;
         try { DwmSetWindowAttribute(Handle, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, ref dark, sizeof(int)); }
         catch { /* older Windows: light title bar */ }
@@ -647,12 +651,16 @@ class MainForm : Form
 
     void SetupHotkeys(CoreWebView2 c)
     {
-        if (Hotkey.TryParse(_settings.ShowHideHotkey, out var showHide))
+        RegisterHotkey("ShowHideHotkey", _settings.ShowHideHotkey, () =>
         {
-            _hotkeyRegistered = Native.TryRegisterHotkey(Handle, ShowHideHotkeyId, showHide);
-            if (!_hotkeyRegistered)
-                Notify($"{showHide} is taken by another app. Change ShowHideHotkey in the settings file.", ToolTipIcon.Warning);
-        }
+            if (Visible && Native.GetForegroundWindow() == Handle) Park();
+            else RestoreFromTray();
+        });
+        // Discord's own shortcuts, replayed into the page so they work from anywhere.
+        RegisterHotkey("MuteHotkey", _settings.MuteHotkey,
+            () => SendDiscordShortcut(c, new Hotkey(Keys.M, Ctrl: true, Alt: false, Shift: true, Win: false)));
+        RegisterHotkey("DeafenHotkey", _settings.DeafenHotkey,
+            () => SendDiscordShortcut(c, new Hotkey(Keys.D, Ctrl: true, Alt: false, Shift: true, Win: false)));
 
         if (Hotkey.TryParse(_settings.PushToTalkKey, out var ptt))
         {
@@ -693,12 +701,57 @@ class MainForm : Form
         _ = c.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", json);
     }
 
+    void RegisterHotkey(string settingName, string text, Action action)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (!Hotkey.TryParse(text, out var key))
+        {
+            Notify($"{settingName}: \"{text}\" isn't a key Endfeather knows.", ToolTipIcon.Warning);
+            return;
+        }
+        _hotkeySpecs.Add((settingName, key, action));
+        if (IsHandleCreated) RegisterHotkeysWithWindows(reportFailures: true);
+    }
+
+    void RegisterHotkeysWithWindows(bool reportFailures)
+    {
+        foreach (var id in _hotkeys.Keys) Native.UnregisterHotkey(Handle, id);
+        _hotkeys.Clear();
+        for (int i = 0; i < _hotkeySpecs.Count; i++)
+        {
+            var (setting, key, action) = _hotkeySpecs[i];
+            int id = i + 1;
+            if (Native.TryRegisterHotkey(Handle, id, key)) _hotkeys[id] = action;
+            else if (reportFailures)
+                Notify($"{key} is taken by another app. Change {setting} in the settings file.", ToolTipIcon.Warning);
+        }
+    }
+
+    // Presses and releases a key combination inside Discord's page.
+    static void SendDiscordShortcut(CoreWebView2 c, Hotkey key)
+    {
+        var (domKey, code) = key.DomNames();
+        int mods = (key.Alt ? 1 : 0) | (key.Ctrl ? 2 : 0) | (key.Win ? 4 : 0) | (key.Shift ? 8 : 0);
+        foreach (var type in new[] { "rawKeyDown", "keyUp" })
+        {
+            var json = JsonSerializer.Serialize(new
+            {
+                type,
+                key = key.Shift ? domKey.ToUpperInvariant() : domKey,
+                code,
+                windowsVirtualKeyCode = (int)key.Key,
+                nativeVirtualKeyCode = (int)key.Key,
+                modifiers = mods,
+            });
+            _ = c.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", json);
+        }
+    }
+
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == ShowHideHotkeyId)
+        if (m.Msg == Native.WM_HOTKEY && _hotkeys.TryGetValue((int)m.WParam, out var action))
         {
-            if (Visible && Native.GetForegroundWindow() == Handle) Park();
-            else RestoreFromTray();
+            action();
             return;
         }
         base.WndProc(ref m);

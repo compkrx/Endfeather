@@ -91,6 +91,8 @@ opens. Choose **Restart** afterwards to apply your edits.
 | `Channel` | `"stable"` | `"stable"`, `"ptb"` or `"canary"`. |
 | `Zoom` | `1.0` | Page zoom. Ctrl + plus, minus or 0 change it. |
 | `ShowHideHotkey` | `"Ctrl+Alt+Shift+D"` | Shows or parks the window from anywhere. Empty turns it off. |
+| `MuteHotkey` | `""` | Toggles mute from anywhere, e.g. `"F14"` or `"Ctrl+Alt+M"`. |
+| `DeafenHotkey` | `""` | Toggles deafen from anywhere. |
 | `PushToTalkKey` | `""` | Push to talk that works while Endfeather isn't focused. See below. |
 | `RichPresence` | `true` | Shows the game or app you're using as your status. See below. |
 | `DetectGames` | `true` | Also recognises games that don't report to Discord themselves. |
