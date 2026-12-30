@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0
+
+- Endfeather remembers if its window was maximized, both when you reopen it from the
+  tray and the next time it starts.
+- If Discord's browser process crashes, Endfeather still relaunches itself, but not
+  more than 3 times in 5 minutes. After that it stays open and tells you, instead of
+  relaunching forever.
+
 ## 1.6.0
 
 - **Keys window.** *Settings > Keys…* in the tray sets the show/hide, mute, deafen and

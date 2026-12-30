@@ -195,7 +195,14 @@ class MainForm : Form
         MinimumSize = new Size(560, 480);
         BackColor = Color.FromArgb(49, 51, 56); // Discord-ish grey so startup isn't a white flash
         StartPosition = FormStartPosition.Manual;
-        Bounds = LoadBounds();
+        (var bounds, _restoreMaximized) = LoadBounds();
+        Bounds = bounds;
+        if (!_startInTray && _restoreMaximized) WindowState = FormWindowState.Maximized;
+        // Remember how the window was last shown, so un-parking brings it back that way.
+        Resize += (_, _) =>
+        {
+            if (WindowState != FormWindowState.Minimized) _restoreMaximized = WindowState == FormWindowState.Maximized;
+        };
         if (_startInTray)
         {
             // Boot launch: minimized and off the taskbar so WebView2 initialises with a live
@@ -252,12 +259,17 @@ class MainForm : Form
     void Park()
     {
         SaveBounds();
+        // Hiding recreates the window handle, which can report a Normal resize; keep the real state.
+        var max = _restoreMaximized;
         Hide();
         ShowInTaskbar = false;
+        _restoreMaximized = max;
         // Parked: trim Chromium's heaps. The page and gateway socket stay alive.
         if (_web.CoreWebView2 is { } core)
             core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
     }
+
+    bool _restoreMaximized;
 
     void Quit() { _reallyClose = true; Close(); }
 
@@ -265,9 +277,13 @@ class MainForm : Form
     {
         if (_web.CoreWebView2 is { } core)
             core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+        var max = _restoreMaximized;
         Show();
         ShowInTaskbar = true;
-        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        // The handle was rebuilt while parked and comes back Normal, so put maximized back.
+        if (max) WindowState = FormWindowState.Maximized;
+        else if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        _restoreMaximized = max;
         Activate();
         BringToFront();
     }
@@ -512,7 +528,16 @@ class MainForm : Form
                     try { c.Reload(); } catch { /* browser may be going down too */ }
                     break;
                 case CoreWebView2ProcessFailedKind.BrowserProcessExited:
-                    Restart(); // comes back in the state it died in
+                    Log.Info("WebView2 browser process exited");
+                    if (CrashGuard.RecordAndCheck(Path.Combine(DataDir, "browser-crashes.txt"), DateTime.UtcNow))
+                        Restart(); // comes back in the state it died in
+                    else
+                    {
+                        // Keeps dying: relaunching again would just loop. Leave it to the user.
+                        Notify("Discord's browser keeps crashing. Try turning off hardware acceleration in the settings file, then choose Restart.",
+                            ToolTipIcon.Error);
+                        RestoreFromTray();
+                    }
                     break;
             }
         };
@@ -1105,23 +1130,24 @@ class MainForm : Form
 
     // ---- window bounds persistence ----
 
-    static Rectangle LoadBounds()
+    // window.txt: "x,y,width,height" plus ",max" when it was maximized.
+    static (Rectangle Bounds, bool Maximized) LoadBounds()
     {
         try
         {
             var p = Path.Combine(DataDir, "window.txt");
             if (File.Exists(p))
             {
-                var s = File.ReadAllText(p).Split(',');
+                var s = File.ReadAllText(p).Trim().Split(',');
                 var r = new Rectangle(int.Parse(s[0]), int.Parse(s[1]), int.Parse(s[2]), int.Parse(s[3]));
-                if (IsOnScreen(r)) return r;
+                if (IsOnScreen(r)) return (r, s.Length > 4 && s[4] == "max");
             }
         }
         catch { /* fall through to default */ }
 
         const int w = 1100, h = 720;
         var wa = Screen.PrimaryScreen!.WorkingArea;
-        return new Rectangle(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h);
+        return (new Rectangle(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h), false);
     }
 
     static bool IsOnScreen(Rectangle r)
@@ -1138,7 +1164,10 @@ class MainForm : Form
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             if (b.Width <= 0 || b.Height <= 0) return;
             Directory.CreateDirectory(DataDir);
-            File.WriteAllText(Path.Combine(DataDir, "window.txt"), $"{b.X},{b.Y},{b.Width},{b.Height}");
+            var max = WindowState == FormWindowState.Maximized
+                      || (WindowState == FormWindowState.Minimized && _restoreMaximized) || (!Visible && _restoreMaximized);
+            File.WriteAllText(Path.Combine(DataDir, "window.txt"),
+                $"{b.X},{b.Y},{b.Width},{b.Height}" + (max ? ",max" : ""));
         }
         catch { /* not worth crashing over */ }
     }

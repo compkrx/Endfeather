@@ -121,3 +121,39 @@ public class TitleAndHostTests
     [InlineData("https://example.com/?discord.com", false)]
     public void DiscordHosts(string url, bool expected) => Assert.Equal(expected, MainForm.IsDiscordHost(url));
 }
+
+public class CrashGuardTests
+{
+    static readonly DateTime Now = new(2026, 12, 30, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void RestartsWithNoHistory() => Assert.True(Endfeather.CrashGuard.ShouldRestart(Array.Empty<DateTime>(), Now));
+
+    [Fact]
+    public void RestartsAfterTwoRecentCrashes() =>
+        Assert.True(Endfeather.CrashGuard.ShouldRestart(new[] { Now.AddMinutes(-1), Now.AddMinutes(-2) }, Now));
+
+    [Fact]
+    public void StopsAfterThreeRecentCrashes() =>
+        Assert.False(Endfeather.CrashGuard.ShouldRestart(new[] { Now.AddSeconds(-10), Now.AddMinutes(-1), Now.AddMinutes(-4) }, Now));
+
+    [Fact]
+    public void OldCrashesDontCount() =>
+        Assert.True(Endfeather.CrashGuard.ShouldRestart(new[] { Now.AddMinutes(-6), Now.AddMinutes(-10), Now.AddHours(-1) }, Now));
+
+    [Fact]
+    public void FileRoundTripStopsOnFourthCrash()
+    {
+        var f = System.IO.Path.GetTempFileName();
+        try
+        {
+            Assert.True(Endfeather.CrashGuard.RecordAndCheck(f, Now));
+            Assert.True(Endfeather.CrashGuard.RecordAndCheck(f, Now.AddSeconds(5)));
+            Assert.True(Endfeather.CrashGuard.RecordAndCheck(f, Now.AddSeconds(10)));
+            Assert.False(Endfeather.CrashGuard.RecordAndCheck(f, Now.AddSeconds(15)));
+            // Ten minutes on, the old ones have aged out.
+            Assert.True(Endfeather.CrashGuard.RecordAndCheck(f, Now.AddMinutes(10)));
+        }
+        finally { System.IO.File.Delete(f); }
+    }
+}

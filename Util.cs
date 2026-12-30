@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.RegularExpressions;
@@ -55,4 +57,37 @@ static class Util
 
     // Version treats an absent build/revision as -1; compare on three parts.
     static Version Normalise(Version v) => new(v.Major, v.Minor, Math.Max(v.Build, 0));
+}
+
+// Decides whether to relaunch after a browser crash: yes, unless it has already
+// happened MaxCrashes times inside Window, which means relaunching would just loop.
+static class CrashGuard
+{
+    public const int MaxCrashes = 3;
+    public static readonly TimeSpan Window = TimeSpan.FromMinutes(5);
+
+    public static bool ShouldRestart(IEnumerable<DateTime> earlierCrashes, DateTime now) =>
+        earlierCrashes.Count(t => now - t < Window && t <= now) < MaxCrashes;
+
+    // Reads the earlier crash times from the file, records this one, and answers.
+    public static bool RecordAndCheck(string file, DateTime now)
+    {
+        var earlier = new List<DateTime>();
+        try
+        {
+            if (File.Exists(file))
+                foreach (var line in File.ReadAllLines(file))
+                    if (long.TryParse(line, out var ticks)) earlier.Add(new DateTime(ticks, DateTimeKind.Utc));
+        }
+        catch { /* unreadable: treat as no history */ }
+
+        var restart = ShouldRestart(earlier, now);
+        try
+        {
+            var keep = earlier.Where(t => now - t < Window).Append(now).Select(t => t.Ticks.ToString());
+            File.WriteAllLines(file, keep);
+        }
+        catch { /* best effort */ }
+        return restart;
+    }
 }
