@@ -1,11 +1,11 @@
 {
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Light Discord client for Windows with the Endcord mod built in",
   "homepage": "https://compkrx.github.io/Endfeather/",
   "license": "MIT",
   "notes": "Needs the .NET 8 Desktop Runtime: scoop bucket add extras; scoop install extras/windowsdesktop-runtime-lts",
-  "url": "https://github.com/compkrx/Endfeather/releases/download/v1.4.1/Endfeather.exe",
-  "hash": "0a7de810795fe28604390567a730dfcb30bb973ea5406d7033c5146ae6c59940",
+  "url": "https://github.com/compkrx/Endfeather/releases/download/v1.5.0/Endfeather.exe",
+  "hash": "5ebdda5fb5dfc3c8c619ac33d2e57874e6e7f5a4cd2e656d2c46a28ed6a8f0a4",
   "bin": "Endfeather.exe",
   "shortcuts": [
     [
