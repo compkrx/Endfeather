@@ -161,6 +161,8 @@ class MainForm : Form
     RegisteredWaitHandle? _showWait;
     string? _hideQuestsScriptId;
     Native.KeyWatcher? _ptt;
+    RpcBridge? _rpc;
+    GameDetector? _games;
     bool _pttSentDown;
     bool _hotkeyRegistered;
     AppUpdater.Release? _pendingRelease;
@@ -227,6 +229,8 @@ class MainForm : Form
         SaveBounds();
         if (_hotkeyRegistered) Native.UnregisterHotkey(Handle, ShowHideHotkeyId);
         _ptt?.Dispose();
+        _games?.Dispose();
+        _rpc?.Dispose();
         _showWait?.Unregister(null);
         _showEvent.Dispose();
         _tray?.Dispose();
@@ -288,6 +292,18 @@ class MainForm : Form
         {
             _settings.HideQuests = on;
             if (_web.CoreWebView2 is { } c) { await ApplyHideQuests(c); c.Reload(); }
+        }));
+        settings.DropDownItems.Add(Toggle("Show game activity (Rich Presence)", _settings.RichPresence, async on =>
+        {
+            _settings.RichPresence = on;
+            SetRichPresenceBridge(on);
+            if (_web.CoreWebView2 is { } c) await SyncRichPresencePlugin(c);
+        }));
+        settings.DropDownItems.Add(Toggle("Detect games automatically", _settings.DetectGames, on =>
+        {
+            _settings.DetectGames = on;
+            SetGameDetection(on && _settings.RichPresence);
+            return Task.CompletedTask;
         }));
         settings.DropDownItems.Add(Toggle("Flash taskbar on new pings", _settings.FlashOnPing, on =>
         {
@@ -422,6 +438,11 @@ class MainForm : Form
         // Endcord, registered before the first navigation so it is there from the start.
         await PrepareEndcordAsync(c);
 
+        // Rich Presence: serve the game-side pipe before Discord loads, and keep
+        // Endcord's plugin switched to match after every load.
+        SetRichPresenceBridge(_settings.RichPresence);
+        c.NavigationCompleted += async (_, e) => { if (e.IsSuccess) await SyncRichPresencePlugin(c); };
+
         // A renderer that dies or hangs gets reloaded. If the browser process exits the
         // CoreWebView2 is unrecoverable, so relaunch.
         c.ProcessFailed += (_, e) =>
@@ -487,6 +508,64 @@ class MainForm : Form
             c.RemoveScriptToExecuteOnDocumentCreated(_hideQuestsScriptId);
             _hideQuestsScriptId = null;
         }
+    }
+
+    // ---- Rich Presence ----
+
+    const string RpcPluginName = "WebRichPresence (arRPC)";
+
+    void SetRichPresenceBridge(bool on)
+    {
+        if (on && _rpc == null)
+        {
+            _rpc = new RpcBridge();
+            _rpc.Start();
+        }
+        else if (!on && _rpc != null)
+        {
+            _games?.Dispose();
+            _games = null;
+            _rpc.Dispose();
+            _rpc = null;
+        }
+        SetGameDetection(on && _settings.DetectGames);
+    }
+
+    void SetGameDetection(bool on)
+    {
+        if (on && _games == null && _rpc != null)
+        {
+            var bridge = _rpc;
+            _games = new GameDetector(bridge.Report);
+            _games.Start();
+        }
+        else if (!on && _games != null)
+        {
+            _games.Dispose();
+            _games = null;
+        }
+    }
+
+    // Turns Endcord's arRPC plugin on or off to match the setting, once Discord's
+    // modules have loaded. Does nothing when Endcord isn't loaded.
+    async Task SyncRichPresencePlugin(CoreWebView2 c)
+    {
+        if (!Endcord.Enabled) return;
+        var want = _settings.RichPresence ? "true" : "false";
+        var script = $$"""
+            (async () => {
+              const name = {{JsonSerializer.Serialize(RpcPluginName)}};
+              for (let i = 0; i < 120 && !window.Endcord?.Webpack?.Common?.FluxDispatcher; i++)
+                await new Promise(r => setTimeout(r, 500));
+              const P = window.Endcord?.Plugins;
+              if (!P?.plugins?.[name]) return;
+              // isPluginEnabled is gated on other state; the stored setting is what counts.
+              if (!!window.Endcord.Settings.plugins[name]?.enabled !== {{want}}) P.setPluginEnabled(name, {{want}});
+              // Enabled but not running yet (Endcord defers some plugins): start it now.
+              else if ({{want}} && !P.plugins[name].started) P.startPlugin(P.plugins[name]);
+            })();
+            """;
+        try { await c.ExecuteScriptAsync(script); } catch { /* page navigating away */ }
     }
 
     // ---- hotkeys ----

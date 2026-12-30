@@ -85,6 +85,8 @@ opens. Choose **Restart** afterwards to apply your edits.
 | `Zoom` | `1.0` | Page zoom. Ctrl + plus, minus or 0 change it. |
 | `ShowHideHotkey` | `"Ctrl+Alt+Shift+D"` | Shows or parks the window from anywhere. Empty turns it off. |
 | `PushToTalkKey` | `""` | Push to talk that works while Endfeather isn't focused. See below. |
+| `RichPresence` | `true` | Shows the game or app you're using as your status. See below. |
+| `DetectGames` | `true` | Also recognises games that don't report to Discord themselves. |
 | `CheckForUpdates` | `true` | Daily check for new Endfeather releases. |
 | `FlashOnPing` | `true` | Flashes the taskbar button when a new ping arrives. |
 
@@ -100,6 +102,21 @@ everywhere:
 
 While another app is focused, Endfeather watches that one key and replays it into
 Discord. It ignores every other key and doesn't record typing.
+
+### Rich Presence
+
+Games and apps report what you're doing to Discord over a named pipe that only the
+desktop app normally provides. Endfeather serves that pipe (`discord-ipc-N`) and
+forwards each activity to Endcord's **WebRichPresence (arRPC)** plugin, which shows
+it as your status. Endfeather switches the plugin on for you.
+
+Games that don't report anything are recognised by their exe, using Discord's own
+public list of detectable games, so you still show as "Playing …". Endfeather only
+reads exe paths, and keeps the list in `%LocalAppData%\Endfeather`.
+
+The bridge listens on `127.0.0.1:1337` (the arRPC port) and only accepts discord.com
+pages. If the official Discord app is running too, it keeps `discord-ipc-0`, and
+games usually report to that instead.
 
 ## Command line
 

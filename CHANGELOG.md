@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.0
+
+- **Rich Presence.** Games and apps that show a Discord status now show it from
+  Endfeather too. It serves the desktop client's `discord-ipc` pipe, and forwards
+  activities to Endcord's WebRichPresence (arRPC) plugin, which it switches on for
+  you. Compatible with arRPC; only discord.com pages may connect to the bridge.
+- **Game detection.** Games that don't talk to Discord are recognised from Discord's
+  public list of game executables, as in the desktop app, and shown as
+  "Playing …". Generic exe names that several games share are ignored to avoid
+  false matches. The list is cached and refreshed weekly.
+- Tray: *Show game activity (Rich Presence)* and *Detect games automatically*.
+
 ## 1.2.0
 
 - **Push to talk that works when Endfeather isn't focused.** Set `PushToTalkKey` in

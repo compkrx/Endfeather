@@ -33,6 +33,15 @@ sealed class Settings
     // Empty to turn off. Examples: "F13", "CapsLock", "Ctrl+`".
     public string PushToTalkKey { get; set; } = "";
 
+    // Show the game or app you're using as your Discord status (Rich Presence).
+    // Endfeather serves the desktop client's IPC pipe and hands activities to
+    // Endcord's WebRichPresence (arRPC) plugin, which it switches on to match.
+    public bool RichPresence { get; set; } = true;
+
+    // With RichPresence on, also show games that don't talk to Discord themselves,
+    // recognised from Discord's public list of game executables.
+    public bool DetectGames { get; set; } = true;
+
     // Look for new Endfeather releases once a day.
     public bool CheckForUpdates { get; set; } = true;
 
