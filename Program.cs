@@ -144,6 +144,10 @@ class MainForm : Form
         var browserArgs = string.Join(" ",
             "--autoplay-policy=no-user-gesture-required",
             $"--disk-cache-size={cacheCapBytes}");
+        // WebView2 drops this variable when the app passes its own arguments, so append
+        // it: lets you add flags such as --remote-debugging-port=NNNN for debugging.
+        var extra = Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+        if (!string.IsNullOrWhiteSpace(extra)) browserArgs += " " + extra;
         // Extensions must be allowed when the environment is created; Endcord is one.
         var opts = new CoreWebView2EnvironmentOptions(browserArgs) { AreBrowserExtensionsEnabled = true };
         return CoreWebView2Environment.CreateAsync(null, DataDir, opts);
