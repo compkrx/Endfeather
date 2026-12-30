@@ -33,7 +33,12 @@ static class AppUpdater
     // swap just the exe, so it sends you to the releases page instead.
     public static bool CanSelfUpdate =>
         Environment.ProcessPath is { } exe
-        && !File.Exists(Path.Combine(Path.GetDirectoryName(exe)!, "Endfeather.dll"));
+        && !File.Exists(Path.Combine(Path.GetDirectoryName(exe)!, "Endfeather.dll"))
+        && !IsScoopInstall;
+
+    // Scoop owns its copy and updates it with "scoop update endfeather".
+    public static bool IsScoopInstall =>
+        Environment.ProcessPath?.Replace('/', '\\').Contains(@"\scoop\apps\", StringComparison.OrdinalIgnoreCase) == true;
 
     public sealed record Release(string Tag, string ExeUrl, string SumsUrl, string PageUrl);
 

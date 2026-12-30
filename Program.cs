@@ -79,6 +79,14 @@ static class Program
         AppUpdater.CleanUpOldExe();
         Installer.RefreshVersion();
 
+        // Log anything unexpected instead of dying with a crash dialog.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => Log.Error("UI thread", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Log.Error("Unhandled", e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString()));
+        TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("Background task", e.Exception); e.SetObserved(); };
+        Log.Info($"Starting ({string.Join(' ', args)})");
+
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
@@ -174,7 +182,7 @@ class MainForm : Form
         _startInTray = startInTray;
         // Start the WebView2 environment here so it warms up while WinForms builds the
         // window, rather than after the form has loaded.
-        _envTask = CreateEnvironmentAsync();
+        _envTask = CreateEnvironmentAsync(_settings);
 
         // Second launches signal this instead of starting a process.
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
@@ -198,7 +206,7 @@ class MainForm : Form
         FormClosing += OnFormClosing;
     }
 
-    static Task<CoreWebView2Environment> CreateEnvironmentAsync()
+    static Task<CoreWebView2Environment> CreateEnvironmentAsync(Settings settings)
     {
         // autoplay: ringtones and notification sounds play before the window is focused.
         // disk-cache-size: cap the HTTP cache at 100 MB so the profile self-evicts
@@ -207,6 +215,8 @@ class MainForm : Form
         var browserArgs = string.Join(" ",
             "--autoplay-policy=no-user-gesture-required",
             $"--disk-cache-size={cacheCapBytes}");
+        if (Settings.IsSafeProxy(settings.Proxy)) browserArgs += $" --proxy-server={settings.Proxy}";
+        if (!settings.HardwareAcceleration) browserArgs += " --disable-gpu";
         // WebView2 drops this variable when the app passes its own arguments, so append
         // it: lets you add flags such as --remote-debugging-port=NNNN for debugging.
         var extra = Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
@@ -220,7 +230,7 @@ class MainForm : Form
     // pings still arrive. Quit from the tray menu to free the renderer.
     void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (!_reallyClose && e.CloseReason == CloseReason.UserClosing)
+        if (!_reallyClose && e.CloseReason == CloseReason.UserClosing && _settings.CloseToTray)
         {
             e.Cancel = true;
             Park();
@@ -330,8 +340,25 @@ class MainForm : Form
             channel.DropDownItems.Add(item);
         }
         settings.DropDownItems.Add(channel);
+        settings.DropDownItems.Add(Toggle("Use Windows notifications", _settings.SystemNotifications, on =>
+        {
+            _settings.SystemNotifications = on;
+            return Task.CompletedTask;
+        }));
+        settings.DropDownItems.Add(Toggle("Close button keeps Endfeather in the tray", _settings.CloseToTray, on =>
+        {
+            _settings.CloseToTray = on;
+            return Task.CompletedTask;
+        }));
+        settings.DropDownItems.Add(Toggle("Developer tools (F12)", _settings.DevTools, on =>
+        {
+            _settings.DevTools = on;
+            if (_web.CoreWebView2 is { } c) ApplyDevTools(c);
+            return Task.CompletedTask;
+        }));
         settings.DropDownItems.Add(new ToolStripSeparator());
-        settings.DropDownItems.Add("Edit settings file (hotkeys, push to talk)…", null, (_, _) => EditSettingsFile());
+        settings.DropDownItems.Add("Edit settings file (hotkeys, push to talk, proxy)…", null, (_, _) => EditSettingsFile());
+        settings.DropDownItems.Add("Open data folder", null, (_, _) => OpenUrl(DataDir));
         menu.Items.Add(settings);
 
         var startup = new ToolStripMenuItem("Start with Windows (parked in tray)")
@@ -363,10 +390,10 @@ class MainForm : Form
 
         _tray = new NotifyIcon { Icon = Icon, Text = AppName, Visible = true, ContextMenuStrip = menu };
         _tray.DoubleClick += (_, _) => RestoreFromTray();
-        _tray.BalloonTipClicked += async (_, _) =>
-        {
-            if (_pendingRelease != null) await InstallUpdateAsync(_pendingRelease);
-        };
+        // Each balloon can carry its own click action (install an update, open a chat).
+        _tray.BalloonTipClicked += (_, _) => { var a = _balloonClick; _balloonClick = null; a?.Invoke(); };
+        // No BalloonTipClosed handling: Windows reports a toast closed when it moves to the
+        // notification centre, where it can still be clicked. A newer balloon replaces it.
     }
 
     // A checkable item that saves settings after its handler runs.
@@ -417,8 +444,7 @@ class MainForm : Form
             null, Timeout.Infinite, executeOnlyOnce: false);
 
         var c = _web.CoreWebView2;
-        c.Settings.AreDefaultContextMenusEnabled = false; // use Discord's own right-click menus
-        c.Settings.AreDevToolsEnabled = false;
+        ApplyDevTools(c);
         c.Settings.IsStatusBarEnabled = false;
         c.Settings.IsSwipeNavigationEnabled = false; // touchpad back-swipe would nuke the loaded app
         c.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark; // no white flash on transient pages
@@ -461,6 +487,7 @@ class MainForm : Form
 
         c.PermissionRequested += GrantMediaPermissions;
         c.NewWindowRequested += OnNewWindow;
+        c.NotificationReceived += OnNotification;
         c.DocumentTitleChanged += (_, _) =>
         {
             Text = string.IsNullOrWhiteSpace(c.DocumentTitle) ? AppName : $"{c.DocumentTitle} — {AppName}";
@@ -508,6 +535,50 @@ class MainForm : Form
             c.RemoveScriptToExecuteOnDocumentCreated(_hideQuestsScriptId);
             _hideQuestsScriptId = null;
         }
+    }
+
+    void ApplyDevTools(CoreWebView2 c)
+    {
+        c.Settings.AreDevToolsEnabled = _settings.DevTools;
+        // Discord has its own right-click menus; the browser one is only useful for Inspect.
+        c.Settings.AreDefaultContextMenusEnabled = _settings.DevTools;
+    }
+
+    // ---- notifications ----
+
+    // Shows Discord's notification from the tray icon, so clicking it can bring the
+    // (possibly parked) window up. Discord then opens the chat, as in a browser.
+    void OnNotification(object? sender, CoreWebView2NotificationReceivedEventArgs e)
+    {
+        if (!_settings.SystemNotifications) return; // WebView2 shows its own
+        // Nothing to add while you're looking at it: Discord already shows the message.
+        if (Visible && Native.GetForegroundWindow() == Handle) { e.Handled = true; return; }
+
+        var n = e.Notification;
+        e.Handled = true;
+        var title = string.IsNullOrWhiteSpace(n.Title) ? AppName : n.Title;
+        var body = string.IsNullOrWhiteSpace(n.Body) ? " " : n.Body;
+        if (body.Length > 240) body = body[..237] + "…";
+        Notify(body, ToolTipIcon.None, title: title,
+            onClick: () =>
+            {
+                RestoreFromTray();
+                try { n.ReportClicked(); } catch { /* page reloaded since */ }
+            },
+            onClosed: () => { try { n.ReportClosed(); } catch { } });
+        try { n.ReportShown(); } catch { }
+    }
+
+    // Dark title bar to match Discord (Windows 10 20H1 and later).
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int dark = 1;
+        try { DwmSetWindowAttribute(Handle, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, ref dark, sizeof(int)); }
+        catch { /* older Windows: light title bar */ }
     }
 
     // ---- Rich Presence ----
@@ -643,7 +714,8 @@ class MainForm : Form
             }
             _pendingRelease = release;
             if (_updateItem != null) _updateItem.Text = $"Install Endfeather {release.Tag.TrimStart('v')}";
-            Notify($"Endfeather {release.Tag.TrimStart('v')} is available. Click here to install it.", ToolTipIcon.Info);
+            Notify($"Endfeather {release.Tag.TrimStart('v')} is available. Click here to install it.", ToolTipIcon.Info,
+                onClick: () => _ = InstallUpdateAsync(release));
         }
         catch (Exception ex)
         {
@@ -659,6 +731,11 @@ class MainForm : Form
 
     async Task InstallUpdateAsync(AppUpdater.Release release)
     {
+        if (AppUpdater.IsScoopInstall)
+        {
+            Notify("Installed with Scoop: run \"scoop update endfeather\" to update.", ToolTipIcon.Info);
+            return;
+        }
         if (!AppUpdater.CanSelfUpdate)
         {
             AppUpdater.OpenReleasesPage(release.PageUrl);
@@ -754,8 +831,17 @@ class MainForm : Form
         catch (Exception ex) { Notify($"Endcord update failed. {ex.Message}", ToolTipIcon.Warning); }
     }
 
-    void Notify(string message, ToolTipIcon icon) =>
-        _tray?.ShowBalloonTip(5000, AppName, message, icon);
+    Action? _balloonClick, _balloonClosed;
+
+    void Notify(string message, ToolTipIcon icon, Action? onClick = null, string? title = null, Action? onClosed = null)
+    {
+        if (icon == ToolTipIcon.Warning) Log.Info("Warning shown: " + message);
+        if (_tray == null) return;
+        _balloonClosed?.Invoke(); // the previous balloon is being replaced
+        _balloonClick = onClick;
+        _balloonClosed = onClosed;
+        _tray.ShowBalloonTip(5000, title ?? AppName, message, icon);
+    }
 
     // ---- permissions and pop-outs ----
 

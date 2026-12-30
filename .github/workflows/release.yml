@@ -38,3 +38,20 @@ jobs:
         run: >
           gh release create "${{ github.ref_name }}" out/Endfeather.exe out/SHA256SUMS
           --title "Endfeather ${{ github.ref_name }}" --generate-notes
+      - name: Update Scoop manifest
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $h = (Get-FileHash out/Endfeather.exe -Algorithm SHA256).Hash.ToLower()
+          git fetch origin main
+          git checkout main
+          $m = Get-Content bucket/endfeather.json -Raw | ConvertFrom-Json
+          $m.version = $v
+          $m.url = "https://github.com/compkrx/Endfeather/releases/download/v$v/Endfeather.exe"
+          $m.hash = $h
+          $m | ConvertTo-Json -Depth 10 | Set-Content bucket/endfeather.json -Encoding utf8NoBOM
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/endfeather.json
+          git commit -m "Scoop: Endfeather $v"
+          git push origin main

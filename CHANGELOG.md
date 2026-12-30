@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0
+
+- **Windows notifications.** Discord's notifications now come from Endfeather's tray
+  icon, and clicking one brings the window up at that chat, even when it's parked.
+  Turn off with *Use Windows notifications*.
+- **Dark title bar** to match Discord.
+- **Scoop**: `scoop bucket add endfeather https://github.com/compkrx/Endfeather` then
+  `scoop install endfeather`. The manifest updates itself with each release, and a
+  Scoop copy leaves updating to Scoop.
+- New settings: *Close button keeps Endfeather in the tray*, *Developer tools (F12)*,
+  `Proxy` (HTTP or SOCKS) and `HardwareAcceleration`.
+- *Open data folder* in the tray, and an error log at
+  `%LocalAppData%\Endfeather\endfeather.log` instead of crash dialogs.
+
 ## 1.3.0
 
 - **Rich Presence.** Games and apps that show a Discord status now show it from

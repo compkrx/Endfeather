@@ -48,6 +48,23 @@ sealed class Settings
     // Flash the taskbar button when a new ping arrives and the window isn't focused.
     public bool FlashOnPing { get; set; } = true;
 
+    // Show Discord's notifications as Windows notifications from the tray icon.
+    // Clicking one brings Endfeather up at that chat, even when it's parked.
+    public bool SystemNotifications { get; set; } = true;
+
+    // The close button parks Endfeather in the tray. Off: it quits.
+    public bool CloseToTray { get; set; } = true;
+
+    // Allow F12 / right-click Inspect, for plugin and theme authors.
+    public bool DevTools { get; set; }
+
+    // Route Discord through a proxy, e.g. "socks5://127.0.0.1:1080" or
+    // "http://proxy:8080". Empty for a direct connection. Applies on restart.
+    public string Proxy { get; set; } = "";
+
+    // Turn off to work around GPU driver glitches. Applies on restart.
+    public bool HardwareAcceleration { get; set; } = true;
+
     // ---- persistence ----
 
     [JsonIgnore] public static string FilePath => Path.Combine(MainForm.DataDir, "settings.json");
@@ -93,8 +110,14 @@ sealed class Settings
         if (double.IsNaN(s.Zoom) || s.Zoom < 0.25 || s.Zoom > 5) s.Zoom = 1.0;
         s.ShowHideHotkey ??= "";
         s.PushToTalkKey ??= "";
+        s.Proxy = IsSafeProxy(s.Proxy) ? s.Proxy.Trim() : "";
         return s;
     }
+
+    // The proxy ends up on Chromium's command line: allow only URL-ish characters.
+    public static bool IsSafeProxy(string? proxy) =>
+        !string.IsNullOrWhiteSpace(proxy)
+        && System.Text.RegularExpressions.Regex.IsMatch(proxy.Trim(), @"^(https?|socks4|socks5)://[A-Za-z0-9.\-_:\[\]]+$");
 
     [JsonIgnore]
     public string StartUrl => Channel switch

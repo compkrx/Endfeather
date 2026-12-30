@@ -20,8 +20,15 @@ You can run the exe from anywhere, or choose **Install to Start menu** in the tr
 to install it per-user (no admin). After that it updates itself: once a day it checks
 for a new release, and installs it when you click the notification.
 
+With [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add endfeather https://github.com/compkrx/Endfeather
+scoop install endfeather
+```
+
 To publish a release, push a tag such as `v1.2.0`. The `release` workflow builds the
-single-file exe and attaches it with its SHA256SUMS.
+single-file exe, attaches it with its SHA256SUMS and updates the Scoop manifest.
 
 ## Build
 
@@ -87,6 +94,11 @@ opens. Choose **Restart** afterwards to apply your edits.
 | `PushToTalkKey` | `""` | Push to talk that works while Endfeather isn't focused. See below. |
 | `RichPresence` | `true` | Shows the game or app you're using as your status. See below. |
 | `DetectGames` | `true` | Also recognises games that don't report to Discord themselves. |
+| `SystemNotifications` | `true` | Shows Discord's notifications as Windows notifications; clicking one opens the chat. |
+| `CloseToTray` | `true` | The close button parks Endfeather. Off: it quits. |
+| `DevTools` | `false` | Allows F12 and right-click Inspect. |
+| `Proxy` | `""` | For example `"socks5://127.0.0.1:1080"`. Applies on restart. |
+| `HardwareAcceleration` | `true` | Turn off if you see GPU glitches. Applies on restart. |
 | `CheckForUpdates` | `true` | Daily check for new Endfeather releases. |
 | `FlashOnPing` | `true` | Flashes the taskbar button when a new ping arrives. |
 
