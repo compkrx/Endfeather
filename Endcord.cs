@@ -1,11 +1,9 @@
 using System;
 using System.IO;
 using System.IO.Compression;
-using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
@@ -25,7 +23,7 @@ static class Endcord
     const string ExtensionName = "Endcord Web"; // "name" in the extension's manifest.json
     static readonly TimeSpan CheckInterval = TimeSpan.FromHours(24);
 
-    static readonly HttpClient Http = CreateClient();
+    static HttpClient Http => Util.Http;
 
     static string Root => Path.Combine(MainForm.DataDir, "Endcord");
     static string CurrentFile => Path.Combine(Root, "current.txt"); // tag of the unpacked copy to use
@@ -33,13 +31,6 @@ static class Endcord
     static string CheckedFile => Path.Combine(Root, "checked.txt"); // last update check, UTC
     static string DisabledFile => Path.Combine(Root, "disabled");   // present = user turned Endcord off
     static string DirFor(string tag) => Path.Combine(Root, tag);
-
-    static HttpClient CreateClient()
-    {
-        var h = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
-        h.DefaultRequestHeaders.UserAgent.ParseAdd("Endfeather"); // GitHub's API rejects requests without one
-        return h;
-    }
 
     public static bool Enabled
     {
@@ -80,9 +71,7 @@ static class Endcord
         }
     }
 
-    // A tag becomes a folder name, so allow only plain characters.
-    static bool IsSafeTag(string tag) =>
-        tag.Length is > 0 and < 64 && Regex.IsMatch(tag, @"^[A-Za-z0-9._-]+$") && tag != "." && tag != "..";
+    static bool IsSafeTag(string tag) => Util.IsSafeTag(tag);
 
     // Fetches the latest release if it is newer than the copy in use. Returns the new
     // tag, or null when already up to date. Throws on network or checksum failure.
@@ -110,12 +99,7 @@ static class Endcord
         var zip = await Http.GetByteArrayAsync(zipUrl, ct);
         var sums = await Http.GetStringAsync(sumsUrl, ct);
 
-        // SHA256SUMS lines look like "<hex>  EndcordWeb.zip" (or "<hex> *EndcordWeb.zip").
-        var expected = sums.Split('\n')
-            .Select(l => l.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries))
-            .Where(p => p.Length == 2 && p[1].TrimStart('*').Trim() == AssetName)
-            .Select(p => p[0])
-            .FirstOrDefault()
+        var expected = Util.FindSha256(sums, AssetName)
             ?? throw new InvalidDataException($"{SumsName} has no entry for {AssetName}.");
         var actual = Convert.ToHexString(SHA256.HashData(zip));
         if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))

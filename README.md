@@ -16,6 +16,10 @@ Get `Endfeather.exe` from the [website](https://compkrx.github.io/Endfeather/) o
 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). The exe
 isn't code-signed, so SmartScreen may ask you to confirm the first time you run it.
 
+You can run the exe from anywhere, or choose **Install to Start menu** in the tray
+to install it per-user (no admin). After that it updates itself: once a day it checks
+for a new release, and installs it when you click the notification.
+
 To publish a release, push a tag such as `v1.2.0`. The `release` workflow builds the
 single-file exe and attaches it with its SHA256SUMS.
 
@@ -31,7 +35,8 @@ dotnet build -c Release
 bin\Release\net8.0-windows\Endfeather.exe
 ```
 
-Each push to `main` also builds in GitHub Actions. The exe is attached to the run as
+Run the tests with `dotnet test tests/Endfeather.Tests`. Each push to `main` also
+builds and tests in GitHub Actions. The exe is attached to the run as
 the `Endfeather` artifact.
 
 Your session, settings and the downloaded Endcord copy are kept in
@@ -65,14 +70,54 @@ loads without the mod and Endfeather tries again on the next launch.
 Endcord's code is not stored in this repository. It is fetched from Endcord's own
 releases and stays under its GPL-3.0 licence.
 
+## Settings
+
+Most settings are in the tray menu under **Settings**. All of them are saved in
+`%LocalAppData%\Endfeather\settings.json`, which **Settings > Edit settings file**
+opens. Choose **Restart** afterwards to apply your edits.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `ReduceMotion` | `true` | Tells Discord to cut most animation. |
+| `BlockTelemetry` | `true` | Answers Discord's analytics, crash-report and promo calls locally. |
+| `HideQuests` | `false` | Hides the Quests button. |
+| `Channel` | `"stable"` | `"stable"`, `"ptb"` or `"canary"`. |
+| `Zoom` | `1.0` | Page zoom. Ctrl + plus, minus or 0 change it. |
+| `ShowHideHotkey` | `"Ctrl+Alt+Shift+D"` | Shows or parks the window from anywhere. Empty turns it off. |
+| `PushToTalkKey` | `""` | Push to talk that works while Endfeather isn't focused. See below. |
+| `CheckForUpdates` | `true` | Daily check for new Endfeather releases. |
+| `FlashOnPing` | `true` | Flashes the taskbar button when a new ping arrives. |
+
+### Push to talk
+
+Discord's web app only hears push-to-talk while it has focus. To make it work
+everywhere:
+
+1. Set `PushToTalkKey` to a key, such as `"F13"`, `"CapsLock"` or ``"Ctrl+`"``, and
+   restart Endfeather.
+2. In Discord, go to **Settings > Voice & Video**, choose **Push to Talk** and record
+   the same key.
+
+While another app is focused, Endfeather watches that one key and replays it into
+Discord. It ignores every other key and doesn't record typing.
+
+## Command line
+
+| Switch | What it does |
+| --- | --- |
+| `--tray` | Starts parked in the tray. |
+| `--install` | Installs to `%LocalAppData%\Programs\Endfeather` with a Start menu entry. |
+| `--update` | Installs the latest release if it's newer, then starts it. |
+| `--uninstall` | Removes the install. Add `--quiet` for no prompts, and `--purge` to also delete your login and settings. |
+
 ## Everything else (inherited from Feathercord)
 
 - Closing the window parks the app in the tray. The page and gateway socket stay
   alive, so pings still arrive and reopening is instant. While parked, Chromium's
   memory use is trimmed.
 - Requests to Discord's `science`/`metrics` endpoints, Sentry, Nitro upsell promos
-  and the contact-upload and friend-suggestion calls get an empty 204 back. You can
-  turn this off with `BlockBloat` in `Program.cs`.
+  and the contact-upload and friend-suggestion calls get an empty 204 back
+  (`BlockTelemetry`).
 - Only one instance runs at a time. Launching the exe again brings up the running
   one.
 - You can set it to start with Windows, parked in the tray. This uses an `HKCU` Run
@@ -81,7 +126,7 @@ releases and stays under its GPL-3.0 licence.
   (`ReduceMotion`).
 - A renderer that crashes or hangs is reloaded. If the browser process dies, the app
   relaunches.
-- The tray icon shows your unread ping count.
+- The tray icon and the taskbar button show your unread ping count.
 - Mic, camera, notification and clipboard permissions are granted without a prompt.
 - External links open in your default browser. Discord pop-outs open inside the app.
 - The window's size and position are remembered.

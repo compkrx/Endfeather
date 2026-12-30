@@ -17,11 +17,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+      - name: Test
+        run: dotnet test tests/Endfeather.Tests -c Release
       - name: Publish single exe
         run: >
           dotnet publish -c Release -r win-x64 --self-contained false
           -p:PublishSingleFile=true
-          -p:IncludeAllContentForSelfExtract=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
           -p:DebugType=none
           -p:Version=$("${{ github.ref_name }}".TrimStart('v'))
           -o out

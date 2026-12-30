@@ -9,16 +9,29 @@
     <AssemblyName>Endfeather</AssemblyName>
     <RootNamespace>Endfeather</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Product>Endfeather</Product>
     <!-- Keep the published output lean: no extra language resource folders -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- Skip loading ICU at startup; Discord's web app handles its own localisation -->
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- The WebView2 package drags in a WPF assembly we never load; its version clash is noise -->
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+    <!-- No API-doc XML files from packages in the output -->
+    <AllowedReferenceRelatedFileExtensions>.pdb</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The test project lives in a subfolder; keep its sources out of the app -->
+    <Compile Remove="tests/**" />
+    <None Remove="tests/**" />
+    <EmbeddedResource Remove="tests/**" />
+    <InternalsVisibleTo Include="Endfeather.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Beside the exe for dev builds; the release exe uses the icon embedded in itself -->
+    <None Include="app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
   <ItemGroup>

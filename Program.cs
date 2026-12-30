@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,7 +28,41 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        bool HasArg(string a) => args.Any(x => string.Equals(x, a, StringComparison.OrdinalIgnoreCase));
+
         using var instanceLock = new Mutex(initiallyOwned: true, MutexName, out bool isFirstInstance);
+
+        if (HasArg("--uninstall"))
+        {
+            Application.EnableVisualStyles();
+            Installer.Uninstall(otherInstanceRunning: !isFirstInstance, quiet: HasArg("--quiet"), purge: HasArg("--purge"));
+            return;
+        }
+
+        // --install: copy to %LocalAppData%\Programs, add the Start menu entry, start it.
+        if (HasArg("--install"))
+        {
+            Application.EnableVisualStyles();
+            if (!isFirstInstance)
+                MessageBox.Show("Quit Endfeather from its tray icon first, then install again.", "Install Endfeather");
+            else if (!AppUpdater.CanSelfUpdate)
+                MessageBox.Show("Only the single-file release exe can be installed.", "Install Endfeather");
+            else
+            {
+                try { if (!Installer.Install()) Process.Start(Installer.InstalledExe); }
+                catch (Exception ex) { MessageBox.Show($"Install failed. {ex.Message}", "Install Endfeather"); }
+            }
+            return;
+        }
+
+        // --update: install the latest release, if newer, then start it. Handy for scripts.
+        if (HasArg("--update"))
+        {
+            Application.EnableVisualStyles();
+            RunCommandLineUpdate(otherInstanceRunning: !isFirstInstance);
+            return;
+        }
+
         if (!isFirstInstance)
         {
             // Already running, probably parked in the tray. Signal it and exit rather than
@@ -41,34 +76,56 @@ static class Program
             return;
         }
 
+        AppUpdater.CleanUpOldExe();
+        Installer.RefreshVersion();
+
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         // --tray starts parked. Used by the Start with Windows entry so a boot launch
         // loads Discord without opening a window.
-        bool startInTray = args.Any(a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
-        Application.Run(new MainForm(startInTray));
+        Application.Run(new MainForm(HasArg("--tray")));
+    }
+
+    static void RunCommandLineUpdate(bool otherInstanceRunning)
+    {
+        const string title = "Update Endfeather";
+        if (otherInstanceRunning)
+        {
+            MessageBox.Show("Endfeather is running. Use Check for Endfeather updates in its tray menu instead.",
+                title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        try
+        {
+            var release = AppUpdater.CheckAsync().GetAwaiter().GetResult();
+            if (release == null)
+            {
+                MessageBox.Show($"Endfeather {AppUpdater.CurrentVersionText} is the latest version.",
+                    title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!AppUpdater.CanSelfUpdate)
+            {
+                AppUpdater.OpenReleasesPage(release.PageUrl);
+                return;
+            }
+            AppUpdater.InstallAndRestartAsync(release, startInTray: false).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Update failed. {ex.Message}", title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 }
 
 class MainForm : Form
 {
     public const string AppName = "Endfeather";
-    const string StartUrl = "https://discord.com/app";
+    const string Website = "https://compkrx.github.io/Endfeather/";
+    const int ShowHideHotkeyId = 1;
 
-    // Emulate prefers-reduced-motion so Discord drops most of its animation. Less
-    // compositing, which matters on an integrated GPU. Set false to keep it.
-    const bool ReduceMotion = true;
-
-    // Block Discord telemetry at the HTTP layer. These calls are fire-and-forget,
-    // so this is a privacy change rather than a speed one.
-    const bool BlockBloat = true;
-
-    // Hide the Quests button with injected CSS. Off by default. Targets aria-label
-    // rather than hashed class names, so a redesign could break it.
-    const bool HideQuests = false;
-
-    // Answered locally with an empty 204.
+    // Answered locally with an empty 204 while BlockTelemetry is on.
     static readonly string[] BlockPatterns =
     {
         "*/api/*/science*",            // behavioural analytics firehose
@@ -78,16 +135,13 @@ class MainForm : Form
         "*/api/*/users/@me/contacts*", // contact-list upload ("find your friends")
         "*friend-finder*",             // contact-sync friend finder
         "*friend-suggestions*",        // suggested-friends feed
-        // For Quests too, add "*/api/*/quests*" and set HideQuests = true.
     };
 
-    // Injected at document-create, before page scripts.
-    const string HideBloatScript = @"
+    // Injected at document-create, before page scripts, while HideQuests is on.
+    // Targets aria-label rather than hashed class names, so a redesign could break it.
+    const string HideQuestsScript = @"
 (function () {
-  const css = `
-    /* Hide Quests. Add selectors below if wanted. */
-    [aria-label*=""Quest"" i] { display: none !important; }
-  `;
+  const css = `[aria-label*=""Quest"" i] { display: none !important; }`;
   const style = document.createElement('style');
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
@@ -97,12 +151,19 @@ class MainForm : Form
     public static readonly string DataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
 
+    readonly Settings _settings = Settings.Load();
     readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     readonly Task<CoreWebView2Environment> _envTask;
     readonly EventWaitHandle _showEvent;
     CoreWebView2Environment? _env;
     NotifyIcon? _tray;
+    ToolStripMenuItem? _updateItem;
     RegisteredWaitHandle? _showWait;
+    string? _hideQuestsScriptId;
+    Native.KeyWatcher? _ptt;
+    bool _pttSentDown;
+    bool _hotkeyRegistered;
+    AppUpdater.Release? _pendingRelease;
     bool _reallyClose;
     readonly bool _startInTray;
 
@@ -160,45 +221,28 @@ class MainForm : Form
         if (!_reallyClose && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
-            SaveBounds();
-            Hide();
-            ShowInTaskbar = false;
-            // Parked: trim Chromium's heaps. The page and gateway socket stay alive.
-            if (_web.CoreWebView2 is { } core)
-                core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            Park();
             return;
         }
         SaveBounds();
+        if (_hotkeyRegistered) Native.UnregisterHotkey(Handle, ShowHideHotkeyId);
+        _ptt?.Dispose();
         _showWait?.Unregister(null);
         _showEvent.Dispose();
         _tray?.Dispose();
     }
 
-    void SetupTray()
+    void Park()
     {
-        var menu = new ContextMenuStrip();
-        menu.Items.Add($"Open {AppName}", null, (_, _) => RestoreFromTray());
-        menu.Items.Add(new ToolStripSeparator());
-        var endcordItem = new ToolStripMenuItem("Load Endcord") { Checked = Endcord.Enabled, CheckOnClick = true };
-        endcordItem.CheckedChanged += async (_, _) => await SetEndcordEnabledAsync(endcordItem.Checked);
-        menu.Items.Add(endcordItem);
-        menu.Items.Add("Update Endcord now", null, async (_, _) => await UpdateEndcordNowAsync());
-        menu.Items.Add(new ToolStripSeparator());
-        var startup = new ToolStripMenuItem("Start with Windows (parked in tray)")
-        {
-            Checked = IsStartupEnabled(),
-            CheckOnClick = true,
-        };
-        startup.CheckedChanged += (_, _) => SetStartup(startup.Checked);
-        menu.Items.Add(startup);
-        // HTTP and CacheStorage caches only. Cookies, localStorage and IndexedDB, where
-        // the login lives, are left alone.
-        menu.Items.Add("Clear cache (stay signed in)", null, async (_, _) => await ClearCacheAsync());
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Quit", null, (_, _) => { _reallyClose = true; Close(); });
-        _tray = new NotifyIcon { Icon = Icon, Text = AppName, Visible = true, ContextMenuStrip = menu };
-        _tray.DoubleClick += (_, _) => RestoreFromTray();
+        SaveBounds();
+        Hide();
+        ShowInTaskbar = false;
+        // Parked: trim Chromium's heaps. The page and gateway socket stay alive.
+        if (_web.CoreWebView2 is { } core)
+            core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
     }
+
+    void Quit() { _reallyClose = true; Close(); }
 
     void RestoreFromTray()
     {
@@ -210,6 +254,139 @@ class MainForm : Form
         Activate();
         BringToFront();
     }
+
+    // ---- tray menu ----
+
+    void SetupTray()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add($"Open {AppName}", null, (_, _) => RestoreFromTray());
+        menu.Items.Add(new ToolStripSeparator());
+
+        // Endcord
+        var endcord = new ToolStripMenuItem("Endcord");
+        var loadEndcord = new ToolStripMenuItem("Load Endcord") { Checked = Endcord.Enabled, CheckOnClick = true };
+        loadEndcord.CheckedChanged += async (_, _) => await SetEndcordEnabledAsync(loadEndcord.Checked);
+        endcord.DropDownItems.Add(loadEndcord);
+        endcord.DropDownItems.Add("Update Endcord now", null, async (_, _) => await UpdateEndcordNowAsync());
+        endcord.DropDownItems.Add("Endcord website", null, (_, _) => OpenUrl("https://endcord.com"));
+        menu.Items.Add(endcord);
+
+        // Settings
+        var settings = new ToolStripMenuItem("Settings");
+        settings.DropDownItems.Add(Toggle("Reduce motion", _settings.ReduceMotion, async on =>
+        {
+            _settings.ReduceMotion = on;
+            if (_web.CoreWebView2 is { } c) await ApplyReducedMotion(c, on);
+        }));
+        settings.DropDownItems.Add(Toggle("Block Discord telemetry", _settings.BlockTelemetry, on =>
+        {
+            _settings.BlockTelemetry = on; // read per request, takes effect at once
+            return Task.CompletedTask;
+        }));
+        settings.DropDownItems.Add(Toggle("Hide Quests", _settings.HideQuests, async on =>
+        {
+            _settings.HideQuests = on;
+            if (_web.CoreWebView2 is { } c) { await ApplyHideQuests(c); c.Reload(); }
+        }));
+        settings.DropDownItems.Add(Toggle("Flash taskbar on new pings", _settings.FlashOnPing, on =>
+        {
+            _settings.FlashOnPing = on;
+            return Task.CompletedTask;
+        }));
+        settings.DropDownItems.Add(Toggle("Check for Endfeather updates", _settings.CheckForUpdates, on =>
+        {
+            _settings.CheckForUpdates = on;
+            return Task.CompletedTask;
+        }));
+
+        var channel = new ToolStripMenuItem("Discord build");
+        foreach (var (id, label) in new[] { ("stable", "Stable"), ("ptb", "PTB (public test)"), ("canary", "Canary (alpha)") })
+        {
+            var item = new ToolStripMenuItem(label) { Checked = _settings.Channel == id, Tag = id };
+            item.Click += (_, _) =>
+            {
+                foreach (ToolStripMenuItem other in channel.DropDownItems) other.Checked = other == item;
+                _settings.Channel = id;
+                _settings.Save();
+                _web.CoreWebView2?.Navigate(_settings.StartUrl);
+            };
+            channel.DropDownItems.Add(item);
+        }
+        settings.DropDownItems.Add(channel);
+        settings.DropDownItems.Add(new ToolStripSeparator());
+        settings.DropDownItems.Add("Edit settings file (hotkeys, push to talk)…", null, (_, _) => EditSettingsFile());
+        menu.Items.Add(settings);
+
+        var startup = new ToolStripMenuItem("Start with Windows (parked in tray)")
+        {
+            Checked = IsStartupEnabled(),
+            CheckOnClick = true,
+        };
+        startup.CheckedChanged += (_, _) => SetStartup(startup.Checked);
+        menu.Items.Add(startup);
+        // HTTP and CacheStorage caches only. Cookies, localStorage and IndexedDB, where
+        // the login lives, are left alone.
+        menu.Items.Add("Clear cache (stay signed in)", null, async (_, _) => await ClearCacheAsync());
+        menu.Items.Add(new ToolStripSeparator());
+
+        if (AppUpdater.CanSelfUpdate && !Installer.RunningInstalledCopy)
+            menu.Items.Add("Install to Start menu", null, (_, _) => InstallToStartMenu());
+        if (Installer.RunningInstalledCopy)
+            menu.Items.Add("Uninstall…", null, (_, _) =>
+            {
+                AppUpdater.RelaunchAfterExit(Installer.InstalledExe, "--uninstall");
+                Quit();
+            });
+        _updateItem = new ToolStripMenuItem("Check for Endfeather updates", null, async (_, _) => await OnUpdateItemAsync());
+        menu.Items.Add(_updateItem);
+        menu.Items.Add($"About Endfeather {AppUpdater.CurrentVersionText}", null, (_, _) => OpenUrl(Website));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Restart", null, (_, _) => Restart());
+        menu.Items.Add("Quit", null, (_, _) => Quit());
+
+        _tray = new NotifyIcon { Icon = Icon, Text = AppName, Visible = true, ContextMenuStrip = menu };
+        _tray.DoubleClick += (_, _) => RestoreFromTray();
+        _tray.BalloonTipClicked += async (_, _) =>
+        {
+            if (_pendingRelease != null) await InstallUpdateAsync(_pendingRelease);
+        };
+    }
+
+    // A checkable item that saves settings after its handler runs.
+    ToolStripMenuItem Toggle(string text, bool initial, Func<bool, Task> onChange)
+    {
+        var item = new ToolStripMenuItem(text) { Checked = initial, CheckOnClick = true };
+        item.CheckedChanged += async (_, _) =>
+        {
+            try { await onChange(item.Checked); }
+            catch (Exception ex) { Notify(ex.Message, ToolTipIcon.Warning); }
+            _settings.Save();
+        };
+        return item;
+    }
+
+    void EditSettingsFile()
+    {
+        _settings.Save(); // make sure the file exists with every key
+        try { Process.Start(new ProcessStartInfo("notepad.exe", $"\"{Settings.FilePath}\"") { UseShellExecute = true }); }
+        catch { OpenUrl(Settings.FilePath); }
+        Notify("Save the file, then choose Restart from the tray menu to apply it.", ToolTipIcon.Info);
+    }
+
+    void Restart()
+    {
+        if (Environment.ProcessPath is { } exe)
+            AppUpdater.RelaunchAfterExit(exe, Visible ? "" : "--tray");
+        Quit();
+    }
+
+    static void OpenUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { /* ignore */ }
+    }
+
+    // ---- startup ----
 
     async Task InitAsync()
     {
@@ -230,25 +407,23 @@ class MainForm : Form
         c.Settings.IsSwipeNavigationEnabled = false; // touchpad back-swipe would nuke the loaded app
         c.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark; // no white flash on transient pages
 
-        // Telemetry and Quests, at the network layer.
-        if (BlockBloat)
+        // Telemetry, at the network layer. Filters stay registered; the handler checks
+        // the setting so the tray toggle applies without a restart.
+        foreach (var pat in BlockPatterns)
+            c.AddWebResourceRequestedFilter(pat, CoreWebView2WebResourceContext.All);
+        c.WebResourceRequested += (_, e) =>
         {
-            foreach (var pat in BlockPatterns)
-                c.AddWebResourceRequestedFilter(pat, CoreWebView2WebResourceContext.All);
-            c.WebResourceRequested += (_, e) =>
-                // Only filtered URLs reach this handler.
+            if (_settings.BlockTelemetry)
                 e.Response = _env!.CreateWebResourceResponse(null, 204, "No Content", "");
-        }
+        };
 
-        // Hide the Quests button, before page scripts run.
-        if (HideQuests)
-            await c.AddScriptToExecuteOnDocumentCreatedAsync(HideBloatScript);
+        await ApplyHideQuests(c);
 
         // Endcord, registered before the first navigation so it is there from the start.
         await PrepareEndcordAsync(c);
 
         // A renderer that dies or hangs gets reloaded. If the browser process exits the
-        // CoreWebView2 is unrecoverable, so relaunch, delayed so the mutex is free.
+        // CoreWebView2 is unrecoverable, so relaunch.
         c.ProcessFailed += (_, e) =>
         {
             switch (e.ProcessFailedKind)
@@ -258,16 +433,7 @@ class MainForm : Form
                     try { c.Reload(); } catch { /* browser may be going down too */ }
                     break;
                 case CoreWebView2ProcessFailedKind.BrowserProcessExited:
-                    var trayArg = Visible ? "" : " --tray"; // come back in the state we died in
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo("cmd.exe",
-                            $"/c timeout /t 2 /nobreak >nul & start \"\" \"{Application.ExecutablePath}\"{trayArg}")
-                        { CreateNoWindow = true, UseShellExecute = false });
-                    }
-                    catch { /* cannot relaunch, exit cleanly below */ }
-                    _reallyClose = true;
-                    Close();
+                    Restart(); // comes back in the state it died in
                     break;
             }
         };
@@ -277,17 +443,24 @@ class MainForm : Form
         c.DocumentTitleChanged += (_, _) =>
         {
             Text = string.IsNullOrWhiteSpace(c.DocumentTitle) ? AppName : $"{c.DocumentTitle} — {AppName}";
-            UpdateTrayBadge(c.DocumentTitle);
+            UpdateBadges(c.DocumentTitle);
         };
 
-        if (ReduceMotion)
+        // Zoom (Ctrl + plus/minus/0) persists.
+        _web.ZoomFactor = _settings.Zoom;
+        _web.ZoomFactorChanged += (_, _) =>
         {
-            await ApplyReducedMotion(c);
-            // Re-assert after navigation in case the emulated media resets.
-            c.NavigationCompleted += async (_, _) => await ApplyReducedMotion(c);
-        }
+            _settings.Zoom = Math.Round(_web.ZoomFactor, 2);
+            _settings.Save();
+        };
 
-        c.Navigate(StartUrl);
+        if (_settings.ReduceMotion) await ApplyReducedMotion(c, true);
+        // Re-assert after navigation in case the emulated media resets.
+        c.NavigationCompleted += async (_, _) => { if (_settings.ReduceMotion) await ApplyReducedMotion(c, true); };
+
+        c.Navigate(_settings.StartUrl);
+
+        SetupHotkeys(c);
 
         if (_startInTray)
         {
@@ -300,6 +473,141 @@ class MainForm : Form
             }
             c.NavigationCompleted += OnFirstLoad;
         }
+
+        if (_settings.CheckForUpdates && AppUpdater.DueForCheck)
+            _ = CheckForAppUpdateAsync(quiet: true);
+    }
+
+    async Task ApplyHideQuests(CoreWebView2 c)
+    {
+        if (_settings.HideQuests && _hideQuestsScriptId == null)
+            _hideQuestsScriptId = await c.AddScriptToExecuteOnDocumentCreatedAsync(HideQuestsScript);
+        else if (!_settings.HideQuests && _hideQuestsScriptId != null)
+        {
+            c.RemoveScriptToExecuteOnDocumentCreated(_hideQuestsScriptId);
+            _hideQuestsScriptId = null;
+        }
+    }
+
+    // ---- hotkeys ----
+
+    void SetupHotkeys(CoreWebView2 c)
+    {
+        if (Hotkey.TryParse(_settings.ShowHideHotkey, out var showHide))
+        {
+            _hotkeyRegistered = Native.TryRegisterHotkey(Handle, ShowHideHotkeyId, showHide);
+            if (!_hotkeyRegistered)
+                Notify($"{showHide} is taken by another app. Change ShowHideHotkey in the settings file.", ToolTipIcon.Warning);
+        }
+
+        if (Hotkey.TryParse(_settings.PushToTalkKey, out var ptt))
+        {
+            _ptt = new Native.KeyWatcher(ptt, pressed => SendPushToTalk(c, ptt, pressed));
+            if (!_ptt.IsActive) Notify("Couldn't watch the push-to-talk key.", ToolTipIcon.Warning);
+        }
+        else if (!string.IsNullOrWhiteSpace(_settings.PushToTalkKey))
+            Notify($"Push to talk: \"{_settings.PushToTalkKey}\" isn't a key name Endfeather knows.", ToolTipIcon.Warning);
+    }
+
+    // Discord's web app only hears push-to-talk while it has focus. When it doesn't,
+    // replay the key into the page through the DevTools protocol so it still works.
+    // When Endfeather is focused the page gets the real key and this stays out of the way.
+    void SendPushToTalk(CoreWebView2 c, Hotkey key, bool pressed)
+    {
+        if (pressed)
+        {
+            if (Native.GetForegroundWindow() == Handle) return;
+            _pttSentDown = true;
+        }
+        else
+        {
+            if (!_pttSentDown) return;
+            _pttSentDown = false;
+        }
+
+        var (domKey, code) = key.DomNames();
+        int mods = (key.Alt ? 1 : 0) | (key.Ctrl ? 2 : 0) | (key.Win ? 4 : 0) | (key.Shift ? 8 : 0);
+        var json = JsonSerializer.Serialize(new
+        {
+            type = pressed ? "rawKeyDown" : "keyUp",
+            key = domKey,
+            code,
+            windowsVirtualKeyCode = (int)key.Key,
+            nativeVirtualKeyCode = (int)key.Key,
+            modifiers = mods,
+        });
+        _ = c.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent", json);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == Native.WM_HOTKEY && (int)m.WParam == ShowHideHotkeyId)
+        {
+            if (Visible && Native.GetForegroundWindow() == Handle) Park();
+            else RestoreFromTray();
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    // ---- Endfeather updates ----
+
+    async Task CheckForAppUpdateAsync(bool quiet)
+    {
+        try
+        {
+            var release = await AppUpdater.CheckAsync();
+            if (release == null)
+            {
+                if (!quiet) Notify($"Endfeather {AppUpdater.CurrentVersionText} is the latest version.", ToolTipIcon.Info);
+                return;
+            }
+            _pendingRelease = release;
+            if (_updateItem != null) _updateItem.Text = $"Install Endfeather {release.Tag.TrimStart('v')}";
+            Notify($"Endfeather {release.Tag.TrimStart('v')} is available. Click here to install it.", ToolTipIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            if (!quiet) Notify($"Couldn't check for updates. {ex.Message}", ToolTipIcon.Warning);
+        }
+    }
+
+    async Task OnUpdateItemAsync()
+    {
+        if (_pendingRelease != null) await InstallUpdateAsync(_pendingRelease);
+        else await CheckForAppUpdateAsync(quiet: false);
+    }
+
+    async Task InstallUpdateAsync(AppUpdater.Release release)
+    {
+        if (!AppUpdater.CanSelfUpdate)
+        {
+            AppUpdater.OpenReleasesPage(release.PageUrl);
+            return;
+        }
+        try
+        {
+            Notify($"Downloading Endfeather {release.Tag.TrimStart('v')}…", ToolTipIcon.Info);
+            await AppUpdater.InstallAndRestartAsync(release, startInTray: !Visible);
+            Quit();
+        }
+        catch (Exception ex)
+        {
+            Notify($"Update failed. {ex.Message}", ToolTipIcon.Warning);
+        }
+    }
+
+    void InstallToStartMenu()
+    {
+        try
+        {
+            if (Installer.Install())
+            {
+                Notify("Installed. Endfeather is restarting from the Start menu copy.", ToolTipIcon.Info);
+                Quit();
+            }
+        }
+        catch (Exception ex) { Notify($"Install failed. {ex.Message}", ToolTipIcon.Warning); }
     }
 
     // ---- Endcord ----
@@ -370,6 +678,8 @@ class MainForm : Form
     void Notify(string message, ToolTipIcon icon) =>
         _tray?.ShowBalloonTip(5000, AppName, message, icon);
 
+    // ---- permissions and pop-outs ----
+
     // Granted up front so no permission prompt appears.
     static void GrantMediaPermissions(object? sender, CoreWebView2PermissionRequestedEventArgs e)
     {
@@ -387,14 +697,13 @@ class MainForm : Form
     void OnNewWindow(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
         var uri = e.Uri ?? "";
-        bool internalPopout = uri.StartsWith("about:")
-                              || IsDiscordHost(uri);
+        bool internalPopout = uri.StartsWith("about:") || IsDiscordHost(uri);
 
         if (!internalPopout)
         {
             // A posted link. Open it in the real browser.
             e.Handled = true;
-            try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { /* ignore */ }
+            OpenUrl(uri);
             return;
         }
 
@@ -408,7 +717,7 @@ class MainForm : Form
         popup.Show();
     }
 
-    static bool IsDiscordHost(string uri)
+    public static bool IsDiscordHost(string uri)
     {
         if (!Uri.TryCreate(uri, UriKind.Absolute, out var u)) return false;
         var h = u.Host;
@@ -416,25 +725,39 @@ class MainForm : Form
             || h == "discordapp.com" || h.EndsWith(".discordapp.com");
     }
 
-    // ---- unread-ping tray badge + cache clearing ----
+    // ---- unread badges + cache clearing ----
 
-    Icon? _badgeIcon;
+    Icon? _badgeIcon, _overlayIcon;
     int _badgeCount;
 
     // Discord's page title carries the ping count, "(3) Discord | ...", and keeps
-    // updating while parked, so the badge mirrors the title.
-    void UpdateTrayBadge(string? title)
+    // updating while parked, so the badges mirror the title.
+    void UpdateBadges(string? title)
     {
-        var m = Regex.Match(title ?? "", @"^\((\d+)\)");
-        int count = m.Success ? int.Parse(m.Groups[1].Value) : 0;
+        int count = PingCount(title);
         if (_tray == null || count == _badgeCount) return;
+        bool more = count > _badgeCount;
         _badgeCount = count;
 
-        var old = _badgeIcon;
+        var oldTray = _badgeIcon;
         _badgeIcon = count == 0 ? null : MakeBadgeIcon(Icon!, count);
         _tray.Icon = _badgeIcon ?? Icon;
         _tray.Text = count == 0 ? AppName : $"{AppName} — {count} ping{(count == 1 ? "" : "s")}";
-        old?.Dispose();
+        oldTray?.Dispose();
+
+        var oldOverlay = _overlayIcon;
+        _overlayIcon = count == 0 ? null : MakeOverlayIcon(count);
+        Native.SetOverlay(Handle, _overlayIcon, count == 0 ? null : $"{count} unread");
+        oldOverlay?.Dispose();
+
+        if (more && _settings.FlashOnPing && Visible && Native.GetForegroundWindow() != Handle)
+            Native.FlashTaskbar(Handle);
+    }
+
+    public static int PingCount(string? title)
+    {
+        var m = Regex.Match(title ?? "", @"^\((\d+)\)");
+        return m.Success && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
     }
 
     async Task ClearCacheAsync()
@@ -456,16 +779,38 @@ class MainForm : Form
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             g.DrawIcon(baseIcon, new Rectangle(0, 0, 32, 32));
-            var r = new Rectangle(13, 13, 19, 19); // bottom-right corner
-            using var red = new SolidBrush(Color.FromArgb(237, 66, 69)); // Discord ping red
-            g.FillEllipse(red, r);
-            var label = count > 9 ? "9+" : count.ToString();
-            using var f = new Font("Segoe UI", count > 9 ? 10f : 13f, FontStyle.Bold, GraphicsUnit.Pixel);
-            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(label, f, Brushes.White, new RectangleF(r.X, r.Y, r.Width, r.Height), sf);
+            DrawCount(g, new Rectangle(13, 13, 19, 19), count, count > 9 ? 10f : 13f);
         }
-        // GetHicon leaks a GDI handle unless destroyed. Clone gives an independent Icon
-        // so the handle can be freed immediately; the badge redraws often.
+        return IconFromBitmap(bmp);
+    }
+
+    // The taskbar draws overlays at 16x16 in the button's corner.
+    static Icon MakeOverlayIcon(int count)
+    {
+        using var bmp = new Bitmap(16, 16);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            DrawCount(g, new Rectangle(0, 0, 16, 16), count, count > 9 ? 8f : 10.5f);
+        }
+        return IconFromBitmap(bmp);
+    }
+
+    static void DrawCount(Graphics g, Rectangle r, int count, float fontPx)
+    {
+        using var red = new SolidBrush(Color.FromArgb(237, 66, 69)); // ping red
+        g.FillEllipse(red, r);
+        var label = count > 9 ? "9+" : count.ToString();
+        using var f = new Font("Segoe UI", fontPx, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.DrawString(label, f, Brushes.White, new RectangleF(r.X, r.Y, r.Width, r.Height), sf);
+    }
+
+    // GetHicon leaks a GDI handle unless destroyed. Clone gives an independent Icon
+    // so the handle can be freed immediately; the badges redraw often.
+    static Icon IconFromBitmap(Bitmap bmp)
+    {
         IntPtr h = bmp.GetHicon();
         try { using var tmp = Icon.FromHandle(h); return (Icon)tmp.Clone(); }
         finally { DestroyIcon(h); }
@@ -537,25 +882,25 @@ class MainForm : Form
 
     // ---- reduced-motion + app icon ----
 
-    static async Task ApplyReducedMotion(CoreWebView2 c)
+    static async Task ApplyReducedMotion(CoreWebView2 c, bool on)
     {
         try
         {
             await c.CallDevToolsProtocolMethodAsync(
                 "Emulation.setEmulatedMedia",
-                "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"reduce\"}]}");
+                on ? "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"reduce\"}]}"
+                   : "{\"features\":[]}");
         }
-        catch { /* non-fatal: just means animations stay on */ }
+        catch { /* non-fatal: just means animations stay as they were */ }
     }
 
     static Icon MakeAppIcon()
     {
-        // Prefer the shipped app.ico next to the exe, else draw a glyph.
+        // Prefer the shipped app.ico next to the exe, else the one embedded in the exe.
         try
         {
             var ico = Path.Combine(AppContext.BaseDirectory, "app.ico");
             if (File.Exists(ico)) return new Icon(ico, 256, 256);
-            // Single-file release: the icon is embedded in the exe itself.
             if (Icon.ExtractAssociatedIcon(Application.ExecutablePath) is { } embedded) return embedded;
         }
         catch { /* fall through to drawn icon */ }
@@ -564,15 +909,14 @@ class MainForm : Form
         using (var g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            using var bg = new SolidBrush(Color.FromArgb(88, 101, 242)); // Discord blurple
+            using var bg = new SolidBrush(Color.FromArgb(91, 58, 142)); // feather plum
             using var path = RoundedRect(new Rectangle(1, 1, 30, 30), 7);
             g.FillPath(bg, path);
             using var f = new Font("Segoe UI", 19, FontStyle.Bold, GraphicsUnit.Pixel);
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             g.DrawString("E", f, Brushes.White, new RectangleF(0, -1, 32, 32), sf);
         }
-        return Icon.FromHandle(bmp.GetHicon());
+        return IconFromBitmap(bmp);
     }
 
     static GraphicsPath RoundedRect(Rectangle r, int radius)
@@ -610,7 +954,7 @@ class PopupForm : Form
             c.Settings.AreDevToolsEnabled = false;
             c.Settings.IsStatusBarEnabled = false;
             c.Settings.IsSwipeNavigationEnabled = false;
-            c.PermissionRequested += MainForm_GrantProxy;
+            c.PermissionRequested += GrantPermissions;
             c.WindowCloseRequested += (_, _) => Close();
             c.DocumentTitleChanged += (_, _) =>
                 Text = string.IsNullOrWhiteSpace(c.DocumentTitle) ? MainForm.AppName : c.DocumentTitle;
@@ -618,7 +962,7 @@ class PopupForm : Form
         };
     }
 
-    static void MainForm_GrantProxy(object? sender, CoreWebView2PermissionRequestedEventArgs e)
+    static void GrantPermissions(object? sender, CoreWebView2PermissionRequestedEventArgs e)
     {
         if (e.PermissionKind is CoreWebView2PermissionKind.Microphone
             or CoreWebView2PermissionKind.Camera

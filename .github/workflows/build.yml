@@ -15,6 +15,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet build -c Release -warnaserror:nullable
+      - run: dotnet test tests/Endfeather.Tests -c Release
       - uses: actions/upload-artifact@v4
         with:
           name: Endfeather
