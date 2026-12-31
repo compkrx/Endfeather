@@ -8,8 +8,10 @@
 
 mod browser;
 mod endcord;
+mod hotkeys;
 mod icons;
 mod instance;
+mod keys_window;
 mod log;
 mod paths;
 mod settings;
@@ -23,7 +25,7 @@ use std::{rc::Rc, time::SystemTime};
 use tao::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     platform::windows::WindowExtWindows,
     window::{Icon as WindowIcon, Theme, Window, WindowBuilder},
 };
@@ -32,6 +34,8 @@ use windows::Win32::Foundation::HWND;
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 use browser::BrowserEvent;
+use hotkeys::{Hotkey, Hotkeys, KeyWatcher};
+use keys_window::{KeysMessage, KeysWindow};
 use settings::Settings;
 use tray::{BalloonIcon, Entry, Tray, TrayEvent};
 use window_state::WindowState;
@@ -49,6 +53,9 @@ enum UserEvent {
     /// A background Endcord check finished. `manual` when you asked for it.
     EndcordChecked { result: Result<Option<String>, String>, manual: bool },
     Browser(BrowserEvent),
+    Hotkey(i32),
+    PushToTalk(bool),
+    Keys(KeysMessage),
 }
 
 impl From<BrowserEvent> for UserEvent {
@@ -75,11 +82,25 @@ mod cmd {
     pub const CHANNEL_CANARY: u32 = 32;
     pub const EDIT_SETTINGS: u32 = 40;
     pub const DATA_FOLDER: u32 = 41;
+    pub const KEYS: u32 = 42;
     pub const STARTUP: u32 = 50;
     pub const CLEAR_CACHE: u32 = 51;
     pub const ABOUT: u32 = 60;
     pub const RESTART: u32 = 70;
     pub const QUIT: u32 = 71;
+}
+
+// Registered hotkey ids.
+const KEY_SHOW_HIDE: i32 = 1;
+const KEY_MUTE: i32 = 2;
+const KEY_DEAFEN: i32 = 3;
+
+/// What the event loop should do after an event.
+#[derive(PartialEq)]
+enum Flow {
+    Continue,
+    Quit,
+    OpenKeys,
 }
 
 /// What clicking the current tray balloon does.
@@ -108,6 +129,10 @@ struct App {
     balloon: Option<BalloonAction>,
     first_load: bool,
     start_parked: bool,
+    hotkeys: Hotkeys,
+    ptt: Option<KeyWatcher>,
+    ptt_sent_down: bool,
+    keys_window: Option<KeysWindow>,
 }
 
 fn main() {
@@ -164,6 +189,14 @@ fn main() {
         .expect("couldn't create the tray icon")
     };
 
+    let hotkeys = {
+        let p = proxy.clone();
+        Hotkeys::new(move |id| {
+            let _ = p.send_event(UserEvent::Hotkey(id));
+        })
+        .expect("couldn't create the hotkey window")
+    };
+
     let maximized = saved.is_some_and(|s| s.maximized);
     let mut app = App {
         window,
@@ -184,8 +217,13 @@ fn main() {
         balloon: None,
         first_load: true,
         start_parked,
+        hotkeys,
+        ptt: None,
+        ptt_sent_down: false,
+        keys_window: None,
     };
     app.refresh_menu();
+    app.setup_hotkeys(true);
     app.apply_hide_quests();
 
     // Register Endcord before the first page load, then go to Discord.
@@ -207,10 +245,15 @@ fn main() {
         app.show();
     }
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         let _keep = (&web_context, &instance);
         match event {
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. }
+                if app.keys_window.as_ref().is_some_and(|k| k.window.id() == window_id) =>
+            {
+                app.close_keys(None);
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if app.settings.close_to_tray {
                     app.park();
@@ -225,11 +268,11 @@ fn main() {
                     app.restore_max = app.maximized;
                 }
             }
-            Event::UserEvent(e) => {
-                if app.handle(e) {
-                    *control_flow = ControlFlow::Exit;
-                }
-            }
+            Event::UserEvent(e) => match app.handle(e) {
+                Flow::Quit => *control_flow = ControlFlow::Exit,
+                Flow::OpenKeys => app.open_keys(target),
+                Flow::Continue => {}
+            },
             _ => {}
         }
     });
@@ -240,8 +283,8 @@ impl App {
         HWND(self.window.hwnd() as *mut _)
     }
 
-    /// Handles one event. Returns true to quit.
-    fn handle(&mut self, event: UserEvent) -> bool {
+    /// Handles one event.
+    fn handle(&mut self, event: UserEvent) -> Flow {
         match event {
             UserEvent::Show => self.show(),
             UserEvent::Title(t) => {
@@ -288,8 +331,12 @@ impl App {
                 }
             },
             UserEvent::Browser(e) => self.browser_event(e),
+            UserEvent::Hotkey(id) => self.hotkey(id),
+            UserEvent::PushToTalk(pressed) => self.push_to_talk(pressed),
+            UserEvent::Keys(KeysMessage::Save(chosen)) => self.close_keys(Some(chosen)),
+            UserEvent::Keys(KeysMessage::Cancel) => self.close_keys(None),
         }
-        false
+        Flow::Continue
     }
 
     fn browser_event(&mut self, event: BrowserEvent) {
@@ -340,8 +387,8 @@ impl App {
         }
     }
 
-    /// Runs a tray menu command. Returns true to quit.
-    fn command(&mut self, c: u32) -> bool {
+    /// Runs a tray menu command.
+    fn command(&mut self, c: u32) -> Flow {
         let s = &mut self.settings;
         match c {
             cmd::OPEN => self.show(),
@@ -394,6 +441,7 @@ impl App {
                 self.notify_info("Save the file, then choose Restart from the tray menu to apply it.");
             }
             cmd::DATA_FOLDER => win::shell_open(&paths::data_dir().display().to_string(), None),
+            cmd::KEYS => return Flow::OpenKeys,
             cmd::STARTUP => win::set_startup(win::startup_command().is_none()),
             // HTTP and Cache Storage only. Cookies, localStorage and IndexedDB, where the
             // login lives, are left alone.
@@ -404,15 +452,15 @@ impl App {
                 if self.window.is_visible() {
                     self.save_placement();
                 }
-                return true;
+                return Flow::Quit;
             }
-            _ => return false,
+            _ => return Flow::Continue,
         }
         if (cmd::REDUCE_MOTION..=cmd::CHANNEL_CANARY).contains(&c) {
             self.settings.save();
         }
         self.refresh_menu();
-        false
+        Flow::Continue
     }
 
     fn refresh_menu(&self) {
@@ -448,6 +496,7 @@ impl App {
                     Entry::check(cmd::CLOSE_TO_TRAY, "Close button keeps Endfeather in the tray", s.close_to_tray),
                     Entry::check(cmd::DEV_TOOLS, "Developer tools (F12)", s.dev_tools),
                     Entry::Separator,
+                    Entry::item(cmd::KEYS, "Keys (show/hide, mute, deafen, push to talk)…"),
                     Entry::item(cmd::EDIT_SETTINGS, "Edit settings file (proxy and more)â€¦"),
                     Entry::item(cmd::DATA_FOLDER, "Open data folder"),
                 ],
@@ -460,6 +509,122 @@ impl App {
             Entry::item(cmd::RESTART, "Restart"),
             Entry::item(cmd::QUIT, "Quit"),
         ]);
+    }
+
+    // ---- global keys ----
+
+    /// Registers the keys from settings. `report` says which ones failed and why.
+    fn setup_hotkeys(&mut self, report: bool) {
+        self.hotkeys.clear();
+        self.ptt = None;
+        self.ptt_sent_down = false;
+        let specs = [
+            (KEY_SHOW_HIDE, "ShowHideHotkey", self.settings.show_hide_hotkey.clone()),
+            (KEY_MUTE, "MuteHotkey", self.settings.mute_hotkey.clone()),
+            (KEY_DEAFEN, "DeafenHotkey", self.settings.deafen_hotkey.clone()),
+        ];
+        let mut problems = Vec::new();
+        for (id, setting, text) in specs {
+            if text.trim().is_empty() {
+                continue;
+            }
+            match Hotkey::parse(&text) {
+                Some(key) if self.hotkeys.register(id, key) => {}
+                Some(key) => problems.push(format!("{key} is taken by another app. Change {setting} in the settings file.")),
+                None => problems.push(format!("{setting}: \"{text}\" isn't a key Endfeather knows.")),
+            }
+        }
+        let ptt_text = self.settings.push_to_talk_key.clone();
+        if let Some(key) = Hotkey::parse(&ptt_text) {
+            let p = self.proxy.clone();
+            self.ptt = KeyWatcher::start(key, move |pressed| {
+                let _ = p.send_event(UserEvent::PushToTalk(pressed));
+            });
+            if self.ptt.is_none() {
+                problems.push("Couldn't watch the push-to-talk key.".into());
+            }
+        } else if !ptt_text.trim().is_empty() {
+            problems.push(format!("Push to talk: \"{ptt_text}\" isn't a key name Endfeather knows."));
+        }
+        if report && !problems.is_empty() {
+            for p in &problems {
+                log::error(p);
+            }
+            self.notify(APP_NAME, &problems.join("\n"), BalloonIcon::Warning, None);
+        }
+    }
+
+    fn hotkey(&mut self, id: i32) {
+        match id {
+            KEY_SHOW_HIDE => {
+                if self.window.is_visible() && win::foreground() == self.hwnd() {
+                    self.park();
+                } else {
+                    self.show();
+                }
+            }
+            // Discord's own shortcuts, replayed into the page so they work from anywhere.
+            KEY_MUTE => self.send_discord_shortcut("Ctrl+Shift+M"),
+            KEY_DEAFEN => self.send_discord_shortcut("Ctrl+Shift+D"),
+            _ => {}
+        }
+    }
+
+    fn send_discord_shortcut(&self, keys: &str) {
+        if let Some(k) = Hotkey::parse(keys) {
+            for down in [true, false] {
+                browser::devtools(&self.core, "Input.dispatchKeyEvent", &k.key_event_json(down, true));
+            }
+        }
+    }
+
+    /// Discord's web app only hears push to talk while it has focus. When it doesn't,
+    /// replay the key into the page. When Endfeather is focused the page gets the real
+    /// key and this stays out of the way.
+    fn push_to_talk(&mut self, pressed: bool) {
+        let Some(key) = Hotkey::parse(&self.settings.push_to_talk_key) else { return };
+        if pressed {
+            if win::foreground() == self.hwnd() {
+                return;
+            }
+            self.ptt_sent_down = true;
+        } else {
+            if !self.ptt_sent_down {
+                return;
+            }
+            self.ptt_sent_down = false;
+        }
+        browser::devtools(&self.core, "Input.dispatchKeyEvent", &key.key_event_json(pressed, false));
+    }
+
+    fn open_keys(&mut self, target: &EventLoopWindowTarget<UserEvent>) {
+        if let Some(k) = &self.keys_window {
+            k.window.set_focus();
+            return;
+        }
+        // Let the window hear Endfeather's own keys instead of triggering them.
+        self.hotkeys.clear();
+        self.ptt = None;
+        self.keys_window = keys_window::open(target, &self.settings, self.proxy.clone(), UserEvent::Keys);
+        log::info(if self.keys_window.is_some() { "Keys window opened" } else { "Keys window failed to open" });
+        if self.keys_window.is_none() {
+            self.setup_hotkeys(false);
+        }
+    }
+
+    fn close_keys(&mut self, chosen: Option<keys_window::Chosen>) {
+        if self.keys_window.take().is_none() {
+            return;
+        }
+        log::info(if chosen.is_some() { "Keys window saved" } else { "Keys window closed" });
+        if let Some(c) = chosen {
+            self.settings.show_hide_hotkey = c.show_hide;
+            self.settings.mute_hotkey = c.mute;
+            self.settings.deafen_hotkey = c.deafen;
+            self.settings.push_to_talk_key = c.push_to_talk;
+            self.settings.save();
+        }
+        self.setup_hotkeys(true);
     }
 
     fn apply_hide_quests(&mut self) {
