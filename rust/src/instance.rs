@@ -26,19 +26,34 @@ unsafe impl Send for Instance {}
 
 /// The lock if this is the first Endfeather, or None after asking the running one to show.
 pub fn acquire() -> Option<Instance> {
+    let lock = try_lock();
+    if lock.is_none() {
+        signal_show();
+    }
+    lock
+}
+
+/// The lock if no other Endfeather (Rust or C#) is running, without signalling it.
+pub fn try_lock() -> Option<Instance> {
     unsafe {
         let mutex = CreateMutexW(None, true, &HSTRING::from(MUTEX)).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(SHOW_EVENT)) {
-                let _ = SetEvent(ev);
-                let _ = CloseHandle(ev);
-            }
             let _ = CloseHandle(mutex);
             return None;
         }
         let show_event = CreateEventW(None, false, false, &HSTRING::from(SHOW_EVENT)).ok()?;
         let _ = w!(""); // keep the macro import used on every configuration
         Some(Instance { _mutex: mutex, show_event })
+    }
+}
+
+/// Asks the running Endfeather to come to the front.
+fn signal_show() {
+    unsafe {
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(SHOW_EVENT)) {
+            let _ = SetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
     }
 }
 

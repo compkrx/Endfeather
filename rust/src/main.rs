@@ -11,6 +11,7 @@ mod endcord;
 mod games;
 mod hotkeys;
 mod icons;
+mod installer;
 mod instance;
 mod keys_window;
 mod log;
@@ -18,6 +19,7 @@ mod paths;
 mod rpc;
 mod settings;
 mod tray;
+mod updater;
 mod util;
 mod win;
 mod window_state;
@@ -44,7 +46,7 @@ use window_state::WindowState;
 
 const APP_NAME: &str = "Endfeather";
 const WEBSITE: &str = "https://upwraps.pages.dev/endfeather/";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = updater::VERSION;
 
 #[derive(Debug)]
 enum UserEvent {
@@ -58,6 +60,10 @@ enum UserEvent {
     Hotkey(i32),
     PushToTalk(bool),
     Keys(KeysMessage),
+    /// An update check finished. `quiet` for the daily one.
+    UpdateChecked { result: Result<Option<updater::Release>, String>, quiet: bool },
+    /// The new exe is in place (Ok), or the update failed.
+    UpdateInstalled(Result<std::path::PathBuf, String>),
 }
 
 impl From<BrowserEvent> for UserEvent {
@@ -81,6 +87,7 @@ mod cmd {
     pub const DEV_TOOLS: u32 = 26;
     pub const RICH_PRESENCE: u32 = 27;
     pub const DETECT_GAMES: u32 = 28;
+    pub const CHECK_FOR_UPDATES: u32 = 29;
     pub const CHANNEL_STABLE: u32 = 30;
     pub const CHANNEL_PTB: u32 = 31;
     pub const CHANNEL_CANARY: u32 = 32;
@@ -89,6 +96,9 @@ mod cmd {
     pub const KEYS: u32 = 42;
     pub const STARTUP: u32 = 50;
     pub const CLEAR_CACHE: u32 = 51;
+    pub const INSTALL: u32 = 52;
+    pub const UNINSTALL: u32 = 53;
+    pub const UPDATE: u32 = 61;
     pub const ABOUT: u32 = 60;
     pub const RESTART: u32 = 70;
     pub const QUIT: u32 = 71;
@@ -112,6 +122,7 @@ enum BalloonAction {
     /// Bring the window up and tell Discord its notification was clicked.
     Chat,
     OpenUrl(String),
+    InstallUpdate(updater::Release),
 }
 
 struct App {
@@ -139,15 +150,26 @@ struct App {
     keys_window: Option<KeysWindow>,
     rpc: Option<rpc::RpcBridge>,
     games: Option<games::GameDetector>,
+    pending_release: Option<updater::Release>,
 }
 
 fn main() {
-    let start_parked = std::env::args().any(|a| a.eq_ignore_ascii_case("--tray"));
+    // Log what went wrong instead of vanishing without a trace.
+    std::panic::set_hook(Box::new(|info| log::error(format!("Crashed: {info}"))));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |a: &str| args.iter().any(|x| x.eq_ignore_ascii_case(a));
+    if has("--uninstall") || has("--install") || has("--update") {
+        command_line(&has);
+        return;
+    }
+    let start_parked = has("--tray");
     log::info(format!("Starting{}", if start_parked { " (--tray)" } else { "" }));
 
     let Some(instance) = instance::acquire() else {
         return; // the running Endfeather (Rust or C#) was asked to show itself
     };
+    updater::clean_up_old_exe();
+    installer::refresh_version();
 
     let settings = Settings::load();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -229,6 +251,7 @@ fn main() {
         keys_window: None,
         rpc: None,
         games: None,
+        pending_release: None,
     };
     app.refresh_menu();
     app.setup_hotkeys(true);
@@ -253,6 +276,18 @@ fn main() {
 
     if !start_parked {
         app.show();
+    }
+    if let Some(before) = updater::take_updated_from().filter(|_| !updater::is_dev_build()) {
+        log::info(format!("Updated from {before} to {VERSION}"));
+        app.notify(
+            APP_NAME,
+            &format!("Updated from {before} to {VERSION}. Click to see what's new."),
+            BalloonIcon::Info,
+            Some(BalloonAction::OpenUrl(format!("https://github.com/{}/releases/tag/v{VERSION}", updater::REPO))),
+        );
+    }
+    if app.settings.check_for_updates && updater::due_for_check() {
+        check_update(proxy.clone(), true);
     }
 
     event_loop.run(move |event, target, control_flow| {
@@ -314,6 +349,7 @@ impl App {
                     browser::notification_clicked();
                 }
                 Some(BalloonAction::OpenUrl(u)) => win::open_url(&u),
+                Some(BalloonAction::InstallUpdate(r)) => self.install_update(r),
                 None => {}
             },
             // Windows reports a balloon gone when it moves to the notification centre,
@@ -345,6 +381,18 @@ impl App {
             UserEvent::PushToTalk(pressed) => self.push_to_talk(pressed),
             UserEvent::Keys(KeysMessage::Save(chosen)) => self.close_keys(Some(chosen)),
             UserEvent::Keys(KeysMessage::Cancel) => self.close_keys(None),
+            UserEvent::UpdateChecked { result, quiet } => self.update_checked(result, quiet),
+            UserEvent::UpdateInstalled(Ok(exe)) => {
+                updater::relaunch_after_exit(&exe, if self.window.is_visible() { "" } else { "--tray" });
+                if self.window.is_visible() {
+                    self.save_placement();
+                }
+                return Flow::Quit;
+            }
+            UserEvent::UpdateInstalled(Err(e)) => {
+                log::error(format!("Update failed: {e}"));
+                self.notify(APP_NAME, &format!("Update failed. {e}"), BalloonIcon::Warning, None);
+            }
         }
         Flow::Continue
     }
@@ -447,6 +495,7 @@ impl App {
                 self.live.system_notifications.set(s.system_notifications);
             }
             cmd::CLOSE_TO_TRAY => s.close_to_tray = !s.close_to_tray,
+            cmd::CHECK_FOR_UPDATES => s.check_for_updates = !s.check_for_updates,
             cmd::DEV_TOOLS => {
                 s.dev_tools = !s.dev_tools;
                 browser::set_dev_tools(&self.core, s.dev_tools);
@@ -472,6 +521,25 @@ impl App {
             // login lives, are left alone.
             cmd::CLEAR_CACHE => browser::clear_cache_and_reload(&self.core),
             cmd::ABOUT => win::open_url(WEBSITE),
+            cmd::INSTALL => match installer::install() {
+                Ok(true) => {
+                    self.notify_info("Installed. Endfeather is restarting from the Start menu copy.");
+                    if self.window.is_visible() {
+                        self.save_placement();
+                    }
+                    return Flow::Quit;
+                }
+                Ok(false) => self.notify_info("Endfeather is in the Start menu."),
+                Err(e) => self.notify(APP_NAME, &format!("Install failed. {e}"), BalloonIcon::Warning, None),
+            },
+            cmd::UNINSTALL => {
+                updater::relaunch_after_exit(&installer::installed_exe(), "--uninstall");
+                return Flow::Quit;
+            }
+            cmd::UPDATE => match self.pending_release.clone() {
+                Some(r) => self.install_update(r),
+                None => check_update(self.proxy.clone(), false),
+            },
             cmd::RESTART => self.restart(),
             cmd::QUIT => {
                 if self.window.is_visible() {
@@ -481,7 +549,7 @@ impl App {
             }
             _ => return Flow::Continue,
         }
-        if (cmd::REDUCE_MOTION..=cmd::CHANNEL_CANARY).contains(&c) {
+        if (cmd::REDUCE_MOTION..=cmd::CHANNEL_CANARY).contains(&c) || c == cmd::CHECK_FOR_UPDATES {
             self.settings.save();
         }
         self.refresh_menu();
@@ -491,7 +559,7 @@ impl App {
     fn refresh_menu(&self) {
         let s = &self.settings;
         let ch = s.channel.as_str();
-        self.tray.set_menu(vec![
+        let mut menu = vec![
             Entry::item(cmd::OPEN, format!("Open {APP_NAME}")),
             Entry::Separator,
             Entry::sub(
@@ -511,6 +579,7 @@ impl App {
                     Entry::check(cmd::RICH_PRESENCE, "Show game activity (Rich Presence)", s.rich_presence),
                     Entry::check(cmd::DETECT_GAMES, "Detect games automatically", s.detect_games),
                     Entry::check(cmd::FLASH_ON_PING, "Flash taskbar on new pings", s.flash_on_ping),
+                    Entry::check(cmd::CHECK_FOR_UPDATES, "Check for Endfeather updates", s.check_for_updates),
                     Entry::sub(
                         "Discord build",
                         vec![
@@ -531,11 +600,67 @@ impl App {
             Entry::check(cmd::STARTUP, "Start with Windows (parked in tray)", win::startup_command().is_some()),
             Entry::item(cmd::CLEAR_CACHE, "Clear cache (stay signed in)"),
             Entry::Separator,
+        ];
+        if updater::can_self_update() && !installer::running_installed_copy() {
+            menu.push(Entry::item(cmd::INSTALL, "Install to Start menu"));
+        }
+        if installer::running_installed_copy() {
+            menu.push(Entry::item(cmd::UNINSTALL, "Uninstall…"));
+        }
+        menu.extend([
+            Entry::item(
+                cmd::UPDATE,
+                match &self.pending_release {
+                    Some(r) => format!("Install Endfeather {}", r.version()),
+                    None => "Check for Endfeather updates".into(),
+                },
+            ),
             Entry::item(cmd::ABOUT, format!("About Endfeather {VERSION}")),
             Entry::Separator,
             Entry::item(cmd::RESTART, "Restart"),
             Entry::item(cmd::QUIT, "Quit"),
         ]);
+        self.tray.set_menu(menu);
+    }
+
+    // ---- Endfeather updates ----
+
+    fn update_checked(&mut self, result: Result<Option<updater::Release>, String>, quiet: bool) {
+        match result {
+            Ok(None) => {
+                if !quiet {
+                    self.notify_info(&format!("Endfeather {VERSION} is the latest version."));
+                }
+            }
+            Ok(Some(r)) => {
+                let text = format!("Endfeather {} is available. Click here to install it.", r.version());
+                self.pending_release = Some(r.clone());
+                self.refresh_menu();
+                self.notify(APP_NAME, &text, BalloonIcon::Info, Some(BalloonAction::InstallUpdate(r)));
+            }
+            Err(e) => {
+                log::error(format!("Update check: {e}"));
+                if !quiet {
+                    self.notify(APP_NAME, &format!("Couldn't check for updates. {e}"), BalloonIcon::Warning, None);
+                }
+            }
+        }
+    }
+
+    fn install_update(&mut self, release: updater::Release) {
+        if updater::is_scoop_install() {
+            self.notify_info("Installed with Scoop: run \"scoop update endfeather\" to update.");
+            return;
+        }
+        if !updater::can_self_update() {
+            win::open_url(&release.page_url);
+            return;
+        }
+        self.notify_info(&format!("Downloading Endfeather {}…", release.version()));
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::UpdateInstalled(updater::install(&release)));
+        });
     }
 
     // ---- global keys ----
@@ -803,27 +928,58 @@ impl App {
             self.save_placement();
         }
         if let Ok(exe) = std::env::current_exe() {
-            relaunch_after_exit(&exe, if parked { "--tray" } else { "" });
+            updater::relaunch_after_exit(&exe, if parked { "--tray" } else { "" });
         }
         std::process::exit(0);
     }
 }
 
-/// Launches `exe` after this process exits, so the single-instance lock is free by then.
-fn relaunch_after_exit(exe: &std::path::Path, args: &str) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let pid = std::process::id();
-    let script = format!(
-        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.WaitForExit(15000) | Out-Null }}; \
-         Start-Process -FilePath '{}' {}",
-        exe.display().to_string().replace('\'', "''"),
-        if args.is_empty() { String::new() } else { format!("-ArgumentList '{args}'") }
-    );
-    let _ = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+/// --install, --uninstall [--quiet] [--purge] and --update, run without the window.
+fn command_line(has: &dyn Fn(&str) -> bool) {
+    let lock = instance::try_lock();
+    let others = lock.is_none();
+    if has("--uninstall") {
+        installer::uninstall(others, has("--quiet"), has("--purge"));
+    } else if has("--install") {
+        const TITLE: &str = "Install Endfeather";
+        if others {
+            win::info_box(TITLE, "Quit Endfeather from its tray icon first, then install again.");
+        } else if !updater::can_self_update() {
+            win::info_box(TITLE, "Only the release exe can be installed.");
+        } else {
+            match installer::install() {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = std::process::Command::new(installer::installed_exe()).spawn();
+                }
+                Err(e) => win::warning_box(TITLE, &format!("Install failed. {e}")),
+            }
+        }
+    } else if has("--update") {
+        const TITLE: &str = "Update Endfeather";
+        if others {
+            win::info_box(TITLE, "Endfeather is running. Use Check for Endfeather updates in its tray menu instead.");
+            return;
+        }
+        match updater::check() {
+            Ok(None) => win::info_box(TITLE, &format!("Endfeather {VERSION} is the latest version.")),
+            Ok(Some(r)) if !updater::can_self_update() => win::open_url(&r.page_url),
+            Ok(Some(r)) => match updater::install(&r) {
+                Ok(exe) => {
+                    drop(lock);
+                    updater::relaunch_after_exit(&exe, "");
+                }
+                Err(e) => win::warning_box(TITLE, &format!("Update failed. {e}")),
+            },
+            Err(e) => win::warning_box(TITLE, &format!("Update failed. {e}")),
+        }
+    }
+}
+
+fn check_update(proxy: EventLoopProxy<UserEvent>, quiet: bool) {
+    std::thread::spawn(move || {
+        let _ = proxy.send_event(UserEvent::UpdateChecked { result: updater::check(), quiet });
+    });
 }
 
 fn build_webview(window: &Window, context: &mut WebContext, settings: &Settings, proxy: EventLoopProxy<UserEvent>) -> WebView {

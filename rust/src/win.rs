@@ -15,7 +15,7 @@ use windows::{
             Shell::{ITaskbarList3, ShellExecuteW, TaskbarList},
             WindowsAndMessaging::{
                 FlashWindowEx, GetForegroundWindow, MessageBoxW, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY, HICON,
-                MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_ICONQUESTION, IDOK, SW_SHOWNORMAL,
+                MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MB_ICONQUESTION, IDYES, SW_SHOWNORMAL,
             },
         },
     },
@@ -56,8 +56,8 @@ pub fn warning_box(title: &str, text: &str) {
     }
 }
 
-pub fn confirm_box(title: &str, text: &str) -> bool {
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OKCANCEL | MB_ICONQUESTION) == IDOK }
+pub fn yes_no_box(title: &str, text: &str) -> bool {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
 /// Flashes the taskbar button until the window is focused.
@@ -111,10 +111,20 @@ pub fn startup_command() -> Option<String> {
 }
 
 pub fn set_startup(on: bool) {
+    if on {
+        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+        set_startup_command(&format!("\"{exe}\" --tray"));
+    } else {
+        unsafe {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE));
+        }
+    }
+}
+
+pub fn set_startup_command(command: &str) {
     unsafe {
-        if on {
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-            let value: Vec<u16> = format!("\"{exe}\" --tray").encode_utf16().chain([0]).collect();
+        {
+            let value: Vec<u16> = command.encode_utf16().chain([0]).collect();
             let _ = RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 &HSTRING::from(RUN_KEY),
@@ -123,8 +133,6 @@ pub fn set_startup(on: bool) {
                 Some(value.as_ptr() as *const _),
                 (value.len() * 2) as u32,
             );
-        } else {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_KEY), &HSTRING::from(RUN_VALUE));
         }
     }
 }
