@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.2
+
+- Endfeather moved again, to its final home:
+  [github.com/upwraps/Endfeather](https://github.com/upwraps/Endfeather), with the
+  website at [upwraps.github.io/Endfeather](https://upwraps.github.io/Endfeather/).
+  Updates are checked there directly.
+
 ## 1.8.1
 
 - Endfeather moved to [github.com/upwrapss/Endfeather](https://github.com/upwrapss/Endfeather),

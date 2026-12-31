@@ -11,8 +11,8 @@ panel into Discord.
 
 ## Download
 
-Get `Endfeather.exe` from the [website](https://upwrapss.github.io/Endfeather/) or the
-[latest release](https://github.com/upwrapss/Endfeather/releases/latest). It needs the
+Get `Endfeather.exe` from the [website](https://upwraps.github.io/Endfeather/) or the
+[latest release](https://github.com/upwraps/Endfeather/releases/latest). It needs the
 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). The exe
 isn't code-signed, so SmartScreen may ask you to confirm the first time you run it.
 
@@ -23,7 +23,7 @@ for a new release, and installs it when you click the notification.
 With [Scoop](https://scoop.sh):
 
 ```powershell
-scoop bucket add endfeather https://github.com/upwrapss/Endfeather
+scoop bucket add endfeather https://github.com/upwraps/Endfeather
 scoop install endfeather
 ```
 
@@ -38,7 +38,7 @@ You need Windows 10 or 11 with the WebView2 runtime (it ships with Windows) and 
 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
 
 ```powershell
-git clone https://github.com/upwrapss/Endfeather
+git clone https://github.com/upwraps/Endfeather
 cd Endfeather
 dotnet build -c Release
 bin\Release\net8.0-windows\Endfeather.exe

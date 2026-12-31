@@ -150,11 +150,11 @@
       <h1>Discord with Endcord, at a fraction of the weight.</h1>
       <p class="lede">A tiny Windows app for Discord that uses the browser engine already built into Windows, with Endcord's plugins and themes loaded in.</p>
       <div class="download">
-        <a class="btn" id="dl" href="https://github.com/upwrapss/Endfeather/releases/latest/download/Endfeather.exe">
+        <a class="btn" id="dl" href="https://github.com/upwraps/Endfeather/releases/latest/download/Endfeather.exe">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v11m0 0-4.5-4.5M10 13l4.5-4.5M3 17h14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Download for Windows
         </a>
-        <p class="meta" id="dl-meta">Windows 10 or 11, 64-bit<br><a href="https://github.com/upwrapss/Endfeather">Source on GitHub</a></p>
+        <p class="meta" id="dl-meta">Windows 10 or 11, 64-bit<br><a href="https://github.com/upwraps/Endfeather">Source on GitHub</a></p>
       </div>
     </div>
 
@@ -196,7 +196,7 @@
       <h2 id="news-title">What's new</h2>
       <div>
         <ul class="news" id="news-list"></ul>
-        <p class="meta"><a id="news-all" href="https://github.com/upwrapss/Endfeather/blob/main/CHANGELOG.md">Every version's changes</a></p>
+        <p class="meta"><a id="news-all" href="https://github.com/upwraps/Endfeather/blob/main/CHANGELOG.md">Every version's changes</a></p>
       </div>
     </div>
   </section>
@@ -240,7 +240,7 @@
         <p>You need Windows 10 or 11 and the <a href="https://dotnet.microsoft.com/download/dotnet/8.0">.NET 8 Desktop Runtime</a>. If it's missing, Endfeather shows a link to download it when you first open it.</p>
         <p>The app isn't code-signed yet, so SmartScreen may warn you. Choose <em>More info</em>, then <em>Run anyway</em>. Each release lists its SHA-256 checksum so you can check the file<span id="sha-line">.</span></p>
         <p>Endfeather runs from wherever you save it. To install it properly, right-click the tray icon and choose <em>Install to Start menu</em>. That needs no admin, and you can then remove it from <em>Settings &gt; Apps</em> like any other app.</p>
-        <p>If you use <a href="https://scoop.sh">Scoop</a>, run <code>scoop bucket add endfeather https://github.com/upwrapss/Endfeather</code> and then <code>scoop install endfeather</code>.</p>
+        <p>If you use <a href="https://scoop.sh">Scoop</a>, run <code>scoop bucket add endfeather https://github.com/upwraps/Endfeather</code> and then <code>scoop install endfeather</code>.</p>
         <p>Your login and settings are kept in <code>%LocalAppData%\Endfeather</code>.</p>
       </div>
     </div>
@@ -252,7 +252,7 @@
       <div>
         <p>Client mods like Endcord are against Discord's Terms of Service. Accounts are rarely actioned for them, but you use Endfeather at your own risk.</p>
         <p>Endfeather has no Krisp noise suppression. That needs the official app.</p>
-        <p>Every version's changes are listed in the <a href="https://github.com/upwrapss/Endfeather/blob/main/CHANGELOG.md">changelog</a>.</p>
+        <p>Every version's changes are listed in the <a href="https://github.com/upwraps/Endfeather/blob/main/CHANGELOG.md">changelog</a>.</p>
       </div>
     </div>
   </section>
@@ -268,7 +268,7 @@
 
 <script>
   // Fill in the version, size and checksum of the latest release. The button works without this.
-  fetch("https://api.github.com/repos/upwrapss/Endfeather/releases/latest")
+  fetch("https://api.github.com/repos/upwraps/Endfeather/releases/latest")
     .then(r => r.ok ? r.json() : Promise.reject(r.status))
     .then(async rel => {
       const exe = rel.assets.find(a => a.name === "Endfeather.exe");
@@ -276,7 +276,7 @@
       const mb = (exe.size / 1048576).toFixed(1);
       document.getElementById("dl-meta").innerHTML =
         `Version ${rel.tag_name.replace(/^v/, "")}, ${mb} MB, for Windows 10 or 11 (64-bit)<br>` +
-        `<a href="${rel.html_url}">Release notes</a> and <a href="https://github.com/upwrapss/Endfeather">source on GitHub</a>`;
+        `<a href="${rel.html_url}">Release notes</a> and <a href="https://github.com/upwraps/Endfeather">source on GitHub</a>`;
       showNews(rel);
       const sums = rel.assets.find(a => a.name === "SHA256SUMS");
       if (sums) {

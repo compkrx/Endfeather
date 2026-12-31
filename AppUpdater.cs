@@ -16,7 +16,7 @@ namespace Endfeather;
 // verified new one in its place and restarts.
 static class AppUpdater
 {
-    public const string Repo = "upwrapss/Endfeather";
+    public const string Repo = "upwraps/Endfeather";
     const string LatestReleaseApi = $"https://api.github.com/repos/{Repo}/releases/latest";
     public const string ReleasesPage = $"https://github.com/{Repo}/releases/latest";
     const string ExeName = "Endfeather.exe";
