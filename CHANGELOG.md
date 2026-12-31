@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.3
+
+- Endfeather's website is now [upwraps.pages.dev/endfeather](https://upwraps.pages.dev/endfeather/),
+  and [upwraps.pages.dev/endfeather/download](https://upwraps.pages.dev/endfeather/download)
+  always gets the latest version. The app's links point there.
+- Links in release notes show as links on the website.
+
 ## 1.8.2
 
 - Endfeather moved again, to its final home:

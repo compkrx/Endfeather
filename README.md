@@ -11,7 +11,7 @@ panel into Discord.
 
 ## Download
 
-Get `Endfeather.exe` from the [website](https://upwraps.github.io/Endfeather/) or the
+Get `Endfeather.exe` from the [website](https://upwraps.pages.dev/endfeather/) or the
 [latest release](https://github.com/upwraps/Endfeather/releases/latest). It needs the
 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). The exe
 isn't code-signed, so SmartScreen may ask you to confirm the first time you run it.
@@ -29,6 +29,10 @@ scoop install endfeather
 
 To publish a release, push a tag such as `v1.2.0`. The `release` workflow builds the
 single-file exe, attaches it with its SHA256SUMS and updates the Scoop manifest.
+The website lives in `docs/` and is published twice: by GitHub Pages, and as
+`/endfeather/` on upwraps.pages.dev (copy `docs/` into that site's `endfeather/`
+folder after changing the page). Version and notes load from GitHub, so a release
+alone needs no copy.
 The release notes are that version's section of `CHANGELOG.md`, so add one before
 tagging; the release fails without it.
 

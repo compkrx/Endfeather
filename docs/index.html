@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Endfeather: a light Discord client for Windows, with Endcord built in</title>
 <meta name="description" content="Endfeather is a tiny Windows Discord client on the WebView2 runtime that ships with Windows, with the Endcord mod's plugins and themes loaded in. Free and open source.">
+<link rel="canonical" href="https://upwraps.pages.dev/endfeather/">
+<meta property="og:title" content="Endfeather">
+<meta property="og:description" content="A light Discord client for Windows with Endcord built in.">
+<meta property="og:url" content="https://upwraps.pages.dev/endfeather/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="app.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -51,6 +55,8 @@
     margin: 0 0 3.5rem;
   }
   .brand img { width: 28px; height: 28px; }
+  .brand .by { margin-left: 0.35rem; font: 400 0.9375rem/1 var(--body); color: var(--muted); text-decoration: none; }
+  .brand .by:hover { color: var(--plum); text-decoration: underline; }
   h1 {
     font-family: var(--display);
     font-weight: 300;
@@ -146,7 +152,7 @@
 
   <header class="hero">
     <div class="hero-copy">
-      <p class="brand"><img src="icon.svg" alt="">Endfeather</p>
+      <p class="brand"><img src="icon.svg" alt="">Endfeather<a class="by" href="https://upwraps.pages.dev/">by upwraps</a></p>
       <h1>Discord with Endcord, at a fraction of the weight.</h1>
       <p class="lede">A tiny Windows app for Discord that uses the browser engine already built into Windows, with Endcord's plugins and themes loaded in.</p>
       <div class="download">
@@ -292,6 +298,7 @@
     const esc = t => t.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const inline = t => esc(t)
       .replace(/``\s?(.+?)\s?``|`([^`]+)`/g, (_, a, b) => `<code>${a ?? b}</code>`)
+      .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>')
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/\*(.+?)\*/g, "<em>$1</em>");
     const items = [];
