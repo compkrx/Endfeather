@@ -7,7 +7,7 @@ use std::{cell::Cell, cell::RefCell, rc::Rc, sync::mpsc};
 use tao::event_loop::EventLoopProxy;
 use webview2_com::{
     take_pwstr, wait_with_pump, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ExecuteScriptCompletedHandler, Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NotificationReceivedEventHandler, PermissionRequestedEventHandler,
     ProcessFailedEventHandler, WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler,
 };
@@ -238,6 +238,13 @@ pub fn devtools(core: &ICoreWebView2, method: &str, params_json: &str) {
             &HSTRING::from(params_json),
             &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
         );
+    }
+}
+
+/// Runs a script in the page without waiting for its result.
+pub fn execute_script(core: &ICoreWebView2, js: &str) {
+    unsafe {
+        let _ = core.ExecuteScript(&HSTRING::from(js), &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))));
     }
 }
 

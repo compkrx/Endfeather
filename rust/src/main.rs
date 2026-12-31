@@ -8,12 +8,14 @@
 
 mod browser;
 mod endcord;
+mod games;
 mod hotkeys;
 mod icons;
 mod instance;
 mod keys_window;
 mod log;
 mod paths;
+mod rpc;
 mod settings;
 mod tray;
 mod util;
@@ -77,6 +79,8 @@ mod cmd {
     pub const SYSTEM_NOTIFICATIONS: u32 = 24;
     pub const CLOSE_TO_TRAY: u32 = 25;
     pub const DEV_TOOLS: u32 = 26;
+    pub const RICH_PRESENCE: u32 = 27;
+    pub const DETECT_GAMES: u32 = 28;
     pub const CHANNEL_STABLE: u32 = 30;
     pub const CHANNEL_PTB: u32 = 31;
     pub const CHANNEL_CANARY: u32 = 32;
@@ -133,6 +137,8 @@ struct App {
     ptt: Option<KeyWatcher>,
     ptt_sent_down: bool,
     keys_window: Option<KeysWindow>,
+    rpc: Option<rpc::RpcBridge>,
+    games: Option<games::GameDetector>,
 }
 
 fn main() {
@@ -221,9 +227,13 @@ fn main() {
         ptt: None,
         ptt_sent_down: false,
         keys_window: None,
+        rpc: None,
+        games: None,
     };
     app.refresh_menu();
     app.setup_hotkeys(true);
+    // Serve the game-side pipe before Discord loads.
+    app.set_rich_presence(app.settings.rich_presence);
     app.apply_hide_quests();
 
     // Register Endcord before the first page load, then go to Discord.
@@ -351,6 +361,9 @@ impl App {
                 if self.settings.reduce_motion {
                     browser::set_reduced_motion(&self.core, true);
                 }
+                if success {
+                    self.sync_rpc_plugin(false);
+                }
                 if success && self.first_load {
                     self.first_load = false;
                     // Started in the tray: Discord is up, so trim the renderer as when parked.
@@ -417,6 +430,18 @@ impl App {
                 let _ = self.webview.reload();
             }
             cmd::FLASH_ON_PING => s.flash_on_ping = !s.flash_on_ping,
+            cmd::RICH_PRESENCE => {
+                s.rich_presence = !s.rich_presence;
+                let on = s.rich_presence;
+                self.set_rich_presence(on);
+                // A fresh bridge needs the plugin to reconnect.
+                self.sync_rpc_plugin(on);
+            }
+            cmd::DETECT_GAMES => {
+                s.detect_games = !s.detect_games;
+                let on = s.detect_games && s.rich_presence;
+                self.set_game_detection(on);
+            }
             cmd::SYSTEM_NOTIFICATIONS => {
                 s.system_notifications = !s.system_notifications;
                 self.live.system_notifications.set(s.system_notifications);
@@ -483,6 +508,8 @@ impl App {
                     Entry::check(cmd::REDUCE_MOTION, "Reduce motion", s.reduce_motion),
                     Entry::check(cmd::BLOCK_TELEMETRY, "Block Discord telemetry", s.block_telemetry),
                     Entry::check(cmd::HIDE_QUESTS, "Hide Quests", s.hide_quests),
+                    Entry::check(cmd::RICH_PRESENCE, "Show game activity (Rich Presence)", s.rich_presence),
+                    Entry::check(cmd::DETECT_GAMES, "Detect games automatically", s.detect_games),
                     Entry::check(cmd::FLASH_ON_PING, "Flash taskbar on new pings", s.flash_on_ping),
                     Entry::sub(
                         "Discord build",
@@ -625,6 +652,54 @@ impl App {
             self.settings.save();
         }
         self.setup_hotkeys(true);
+    }
+
+    // ---- Rich Presence ----
+
+    fn set_rich_presence(&mut self, on: bool) {
+        if on && self.rpc.is_none() {
+            self.rpc = Some(rpc::RpcBridge::start());
+        } else if !on {
+            self.games = None; // clears detected games while the bridge is still up
+            self.rpc = None;
+        }
+        self.set_game_detection(on && self.settings.detect_games);
+    }
+
+    fn set_game_detection(&mut self, on: bool) {
+        if on && self.games.is_none() {
+            if let Some(r) = &self.rpc {
+                self.games = Some(games::GameDetector::start(r.reporter()));
+            }
+        } else if !on {
+            self.games = None;
+        }
+    }
+
+    /// Turns Endcord's arRPC plugin on or off to match the setting, once Discord's
+    /// modules have loaded. Does nothing when Endcord isn't loaded.
+    fn sync_rpc_plugin(&self, reconnect: bool) {
+        if !endcord::enabled() {
+            return;
+        }
+        let want = self.settings.rich_presence;
+        let script = format!(
+            r#"(async () => {{
+  const name = {name};
+  for (let i = 0; i < 120 && !window.Endcord?.Webpack?.Common?.FluxDispatcher; i++)
+    await new Promise(r => setTimeout(r, 500));
+  const P = window.Endcord?.Plugins;
+  if (!P?.plugins?.[name]) return;
+  // isPluginEnabled is gated on other state; the stored setting is what counts.
+  if (!!window.Endcord.Settings.plugins[name]?.enabled !== {want}) P.setPluginEnabled(name, {want});
+  // Enabled but not running yet (Endcord defers some plugins): start it now.
+  else if ({want} && !P.plugins[name].started) P.startPlugin(P.plugins[name]);
+  // Already running but connected to a bridge that's gone: reconnect.
+  else if ({want} && {reconnect}) {{ P.stopPlugin(P.plugins[name]); P.startPlugin(P.plugins[name]); }}
+}})();"#,
+            name = serde_json::to_string(rpc::PLUGIN_NAME).unwrap(),
+        );
+        browser::execute_script(&self.core, &script);
     }
 
     fn apply_hide_quests(&mut self) {
