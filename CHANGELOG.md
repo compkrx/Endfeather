@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.0
+
+- Endfeather is rewritten in Rust and no longer needs the .NET 8 Desktop Runtime.
+  It's one 3 MB exe that runs on any Windows 10 or 11. The app itself uses about
+  half the memory of 1.x, and Discord stays lean while parked in the tray.
+- Everything carries over: your Discord login, settings, keys, window position and
+  Endcord copy are where 1.x left them, and 1.x updates itself to this version.
+- Hide Quests works again. It used to run before Discord's page existed.
+- A settings file saved with a byte-order mark (as some editors do) is read
+  correctly instead of being reset to defaults. An unreadable one is kept as
+  `settings.json.bad`.
+- The Keys window has Discord's dark look.
+
 ## 1.8.3
 
 - Endfeather's website is now [upwraps.pages.dev/endfeather](https://upwraps.pages.dev/endfeather/),

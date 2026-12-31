@@ -194,7 +194,22 @@ fn main() {
     restore_placement(&window, saved);
 
     let mut web_context = WebContext::new(Some(paths::data_dir()));
-    let webview = build_webview(&window, &mut web_context, &settings, proxy.clone());
+    let webview = match build_webview(&window, &mut web_context, &settings, proxy.clone()) {
+        Ok(w) => w,
+        Err(e) => {
+            log::error(format!("WebView2 didn't start: {e}"));
+            let missing = wry::webview_version().is_err();
+            let text = if missing {
+                "Endfeather needs the Microsoft Edge WebView2 Runtime, which isn't installed.\n\nOpen the download page?"
+            } else {
+                "Discord's browser (WebView2) didn't start. Restarting Windows usually fixes this.\n\nOpen the WebView2 download page to repair it?"
+            };
+            if win::yes_no_box(APP_NAME, text) {
+                win::open_url("https://developer.microsoft.com/microsoft-edge/webview2/");
+            }
+            return;
+        }
+    };
     let core = webview.webview();
 
     let live = Rc::new(browser::Live {
@@ -274,7 +289,10 @@ fn main() {
         check_endcord(proxy.clone(), false);
     }
 
-    if !start_parked {
+    if start_parked {
+        // Load Discord without drawing it, as the C# app does when started in the tray.
+        let _ = app.webview.set_visible(false);
+    } else {
         app.show();
     }
     if let Some(before) = updater::take_updated_from().filter(|_| !updater::is_dev_build()) {
@@ -416,6 +434,7 @@ impl App {
                     self.first_load = false;
                     // Started in the tray: Discord is up, so trim the renderer as when parked.
                     if self.start_parked && !self.window.is_visible() {
+                        let _ = self.webview.set_visible(false);
                         browser::set_memory_low(&self.core, true);
                     }
                 }
@@ -889,6 +908,8 @@ impl App {
     // ---- window ----
 
     fn show(&mut self) {
+        // WebView2 only draws again, and goes back to normal memory, once told it's shown.
+        let _ = self.webview.set_visible(true);
         browser::set_memory_low(&self.core, false);
         self.window.set_visible(true);
         if self.window.is_minimized() {
@@ -904,6 +925,8 @@ impl App {
     fn park(&mut self) {
         self.save_placement();
         self.window.set_visible(false);
+        // Hiding the window alone leaves WebView2 rendering and at full memory.
+        let _ = self.webview.set_visible(false);
         browser::set_memory_low(&self.core, true);
     }
 
@@ -982,7 +1005,12 @@ fn check_update(proxy: EventLoopProxy<UserEvent>, quiet: bool) {
     });
 }
 
-fn build_webview(window: &Window, context: &mut WebContext, settings: &Settings, proxy: EventLoopProxy<UserEvent>) -> WebView {
+fn build_webview(
+    window: &Window,
+    context: &mut WebContext,
+    settings: &Settings,
+    proxy: EventLoopProxy<UserEvent>,
+) -> wry::Result<WebView> {
     // autoplay: ringtones play before the window is focused. disk-cache-size: cap the
     // HTTP cache at 100 MB. The rest are wry's defaults (no mini menu, no SmartScreen).
     let mut args = String::from(
@@ -1021,7 +1049,6 @@ fn build_webview(window: &Window, context: &mut WebContext, settings: &Settings,
             }
         })
         .build(window)
-        .expect("couldn't start WebView2 (is the WebView2 Runtime installed?)")
 }
 
 fn check_endcord(proxy: EventLoopProxy<UserEvent>, manual: bool) {

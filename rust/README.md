@@ -9,24 +9,15 @@ for the tray. It shares its data folder (`%LocalAppData%\Endfeather`), settings 
 window position and Endcord copy with the C# version, so both run on the same Discord
 login. Only one of them runs at a time; launching either brings the running one forward.
 
-The C# version in the repository root is still the one that's released, until this
-one does everything it does.
+From 2.0.0 this is the version that's released. The C# code in the repository root is
+version 1.x, kept for reference.
 
-## Done
+## What it does
 
-- Discord in WebView2, with Endcord downloaded, checksum-verified and loaded
-- Stable, PTB or Canary from `Channel`; `Zoom`, `Proxy`, `HardwareAcceleration`, `DevTools`
-- Tray icon: click to show or hide, menu with Open, Load Endcord and Quit
-- Close button parks in the tray (`CloseToTray`); `--tray` starts parked
-- Remembers window position and maximized state
-- One instance at a time, shared with the C# version
-- Posted links open in your browser; Discord pop-outs open in their own window
-
-## Still to port
-
-Telemetry blocking, reduced motion, Hide Quests, notifications, unread badges,
-global keys and push to talk, Rich Presence and game detection, the Keys window,
-settings menu, self-update, installer and uninstaller.
+Everything the C# version does: Discord in WebView2 with Endcord, telemetry blocking,
+reduced motion, Hide Quests, the tray menu and settings, unread badges, notifications,
+global keys and push to talk, the Keys window, Rich Presence and game detection,
+self-update, the installer and uninstaller, and crash recovery.
 
 ## Build
 

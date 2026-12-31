@@ -1,6 +1,7 @@
 name: release
 
-# Push a tag like v1.2.0 to build Endfeather.exe and publish it as a GitHub release.
+# Push a tag like v2.0.0 to build Endfeather.exe (the Rust version in rust/) and
+# publish it as a GitHub release. Installed copies update themselves from it.
 # The website's download button points at releases/latest/download/Endfeather.exe.
 on:
   push:
@@ -16,19 +17,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # tags, for the "all changes" link
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 8.0.x
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Version from tag
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $c = Get-Content rust/Cargo.toml -Raw
+          $c = ([regex]'(?m)^version = "[^"]*"').Replace($c, "version = `"$v`"", 1)
+          Set-Content rust/Cargo.toml $c -NoNewline
       - name: Test
-        run: dotnet test tests/Endfeather.Tests -c Release
-      - name: Publish single exe
-        run: >
-          dotnet publish -c Release -r win-x64 --self-contained false
-          -p:PublishSingleFile=true
-          -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:DebugType=none
-          -p:Version=$("${{ github.ref_name }}".TrimStart('v'))
-          -o out
+        working-directory: rust
+        run: cargo test --release
+      - name: Build
+        working-directory: rust
+        run: cargo build --release
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item rust/target/release/endfeather.exe out/Endfeather.exe
       - name: Checksum
         shell: pwsh
         run: |
@@ -54,6 +61,7 @@ jobs:
         run: |
           $v = "${{ github.ref_name }}".TrimStart('v')
           $h = (Get-FileHash out/Endfeather.exe -Algorithm SHA256).Hash.ToLower()
+          git checkout -- rust/Cargo.toml rust/Cargo.lock  # the version bump above
           git fetch origin main
           git checkout main
           $m = Get-Content bucket/endfeather.json -Raw | ConvertFrom-Json
