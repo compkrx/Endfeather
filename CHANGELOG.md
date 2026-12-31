@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.1
+
+- Endfeather moved to [github.com/upwrapss/Endfeather](https://github.com/upwrapss/Endfeather),
+  and the website to [upwrapss.github.io/Endfeather](https://upwrapss.github.io/Endfeather/).
+  This version checks for updates there directly, instead of relying on GitHub's
+  redirect from the old name. Update to it soon.
+- The link in Windows' installed apps list follows the move.
+
 ## 1.8.0
 
 - After an update, Endfeather tells you once which version it moved to. Click the
@@ -45,7 +53,7 @@
   icon, and clicking one brings the window up at that chat, even when it's parked.
   Turn off with *Use Windows notifications*.
 - **Dark title bar** to match Discord.
-- **Scoop**: `scoop bucket add endfeather https://github.com/compkrx/Endfeather` then
+- **Scoop**: `scoop bucket add endfeather https://github.com/upwrapss/Endfeather` then
   `scoop install endfeather`. The manifest updates itself with each release, and a
   Scoop copy leaves updating to Scoop.
 - New settings: *Close button keeps Endfeather in the tray*, *Developer tools (F12)*,

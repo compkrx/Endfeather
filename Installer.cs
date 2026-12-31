@@ -46,7 +46,7 @@ static class Installer
             k.SetValue("InstallLocation", InstallDir);
             k.SetValue("UninstallString", $"\"{InstalledExe}\" --uninstall");
             k.SetValue("QuietUninstallString", $"\"{InstalledExe}\" --uninstall --quiet");
-            k.SetValue("URLInfoAbout", "https://compkrx.github.io/Endfeather/");
+            k.SetValue("URLInfoAbout", MainForm.Website);
             k.SetValue("NoModify", 1, RegistryValueKind.DWord);
             k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             k.SetValue("EstimatedSize", (int)(new FileInfo(InstalledExe).Length / 1024), RegistryValueKind.DWord);
@@ -71,6 +71,7 @@ static class Installer
         {
             using var k = Registry.CurrentUser.OpenSubKey(UninstallKeyPath, writable: true);
             k?.SetValue("DisplayVersion", AppUpdater.CurrentVersionText);
+            k?.SetValue("URLInfoAbout", MainForm.Website); // the site moves if the GitHub owner is renamed
         }
         catch { }
     }

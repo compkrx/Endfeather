@@ -131,7 +131,7 @@ static class Program
 class MainForm : Form
 {
     public const string AppName = "Endfeather";
-    const string Website = "https://compkrx.github.io/Endfeather/";
+    public const string Website = "https://upwrapss.github.io/Endfeather/";
     // Global hotkeys. Windows ties them to a window handle, and WinForms recreates the
     // handle when ShowInTaskbar changes, so they are re-registered on every new handle.
     readonly List<(string Setting, Hotkey Key, Action Action)> _hotkeySpecs = new();

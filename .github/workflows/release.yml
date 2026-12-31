@@ -58,7 +58,7 @@ jobs:
           git checkout main
           $m = Get-Content bucket/endfeather.json -Raw | ConvertFrom-Json
           $m.version = $v
-          $m.url = "https://github.com/compkrx/Endfeather/releases/download/v$v/Endfeather.exe"
+          $m.url = "https://github.com/${{ github.repository }}/releases/download/v$v/Endfeather.exe"
           $m.hash = $h
           $m | ConvertTo-Json -Depth 10 | Set-Content bucket/endfeather.json -Encoding utf8NoBOM
           git config user.name "github-actions[bot]"
