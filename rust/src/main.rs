@@ -1,46 +1,113 @@
-//! Endfeather, in Rust. A light Discord client for Windows on the WebView2 runtime
+﻿//! Endfeather, in Rust. A light Discord client for Windows on the WebView2 runtime
 //! that ships with Windows, with the Endcord mod loaded as a browser extension.
 //!
-//! This is the start of the rewrite: window, Discord, Endcord and the tray. It shares
-//! its data folder with the C# version, so either can be used on the same login.
+//! It shares its data folder with the C# version, so either can be used on the same
+//! login, and only one of them runs at a time.
 
 #![windows_subsystem = "windows"]
 
+mod browser;
 mod endcord;
+mod icons;
 mod instance;
 mod log;
 mod paths;
 mod settings;
+mod tray;
 mod util;
+mod win;
 mod window_state;
+
+use std::{rc::Rc, time::SystemTime};
 
 use tao::{
     dpi::{PhysicalPosition, PhysicalSize},
-    event::{Event, StartCause, WindowEvent},
+    event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Icon, Theme, Window, WindowBuilder},
+    platform::windows::WindowExtWindows,
+    window::{Icon as WindowIcon, Theme, Window, WindowBuilder},
 };
-use tray_icon::{
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-    MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
+use windows::Win32::Foundation::HWND;
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
+use browser::BrowserEvent;
 use settings::Settings;
+use tray::{BalloonIcon, Entry, Tray, TrayEvent};
 use window_state::WindowState;
 
 const APP_NAME: &str = "Endfeather";
-const ICON: &[u8] = include_bytes!("../../app.ico");
+const WEBSITE: &str = "https://upwraps.pages.dev/endfeather/";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug)]
 enum UserEvent {
     /// Another launch asked this one to come forward.
     Show,
-    Menu(MenuEvent),
-    Tray(TrayIconEvent),
+    Tray(TrayEvent),
     Title(String),
-    /// A newer Endcord was downloaded; register it and reload.
-    EndcordUpdated,
+    /// A background Endcord check finished. `manual` when you asked for it.
+    EndcordChecked { result: Result<Option<String>, String>, manual: bool },
+    Browser(BrowserEvent),
+}
+
+impl From<BrowserEvent> for UserEvent {
+    fn from(e: BrowserEvent) -> Self {
+        UserEvent::Browser(e)
+    }
+}
+
+// Tray menu commands.
+mod cmd {
+    pub const OPEN: u32 = 1;
+    pub const LOAD_ENDCORD: u32 = 10;
+    pub const UPDATE_ENDCORD: u32 = 11;
+    pub const ENDCORD_SITE: u32 = 12;
+    pub const REDUCE_MOTION: u32 = 20;
+    pub const BLOCK_TELEMETRY: u32 = 21;
+    pub const HIDE_QUESTS: u32 = 22;
+    pub const FLASH_ON_PING: u32 = 23;
+    pub const SYSTEM_NOTIFICATIONS: u32 = 24;
+    pub const CLOSE_TO_TRAY: u32 = 25;
+    pub const DEV_TOOLS: u32 = 26;
+    pub const CHANNEL_STABLE: u32 = 30;
+    pub const CHANNEL_PTB: u32 = 31;
+    pub const CHANNEL_CANARY: u32 = 32;
+    pub const EDIT_SETTINGS: u32 = 40;
+    pub const DATA_FOLDER: u32 = 41;
+    pub const STARTUP: u32 = 50;
+    pub const CLEAR_CACHE: u32 = 51;
+    pub const ABOUT: u32 = 60;
+    pub const RESTART: u32 = 70;
+    pub const QUIT: u32 = 71;
+}
+
+/// What clicking the current tray balloon does.
+enum BalloonAction {
+    /// Bring the window up and tell Discord its notification was clicked.
+    Chat,
+    OpenUrl(String),
+}
+
+struct App {
+    window: Window,
+    webview: WebView,
+    core: ICoreWebView2,
+    settings: Settings,
+    live: Rc<browser::Live>,
+    tray: Tray,
+    proxy: EventLoopProxy<UserEvent>,
+    base_image: icons::Image,
+    base_icon: icons::Icon,
+    badge_icon: Option<icons::Icon>,
+    overlay_icon: Option<icons::Icon>,
+    badge_count: u32,
+    maximized: bool,
+    restore_max: bool,
+    hide_quests_script: Option<String>,
+    balloon: Option<BalloonAction>,
+    first_load: bool,
+    start_parked: bool,
 }
 
 fn main() {
@@ -54,26 +121,17 @@ fn main() {
     let settings = Settings::load();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-
     {
         let p = proxy.clone();
         instance.watch(move || {
             let _ = p.send_event(UserEvent::Show);
         });
-        let p = proxy.clone();
-        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-            let _ = p.send_event(UserEvent::Menu(e));
-        })));
-        let p = proxy.clone();
-        TrayIconEvent::set_event_handler(Some(move |e| {
-            let _ = p.send_event(UserEvent::Tray(e));
-        }));
     }
 
     let saved = WindowState::load();
     let window = WindowBuilder::new()
         .with_title(APP_NAME)
-        .with_window_icon(load_icon(256).map(|(rgba, w, h)| Icon::from_rgba(rgba, w, h).ok()).flatten())
+        .with_window_icon(icons::app_icon(256).and_then(|i| WindowIcon::from_rgba(i.rgba, i.width, i.height).ok()))
         .with_theme(Some(Theme::Dark))
         .with_min_inner_size(PhysicalSize::new(560, 480))
         .with_inner_size(PhysicalSize::new(1100, 720))
@@ -84,105 +142,448 @@ fn main() {
 
     let mut web_context = WebContext::new(Some(paths::data_dir()));
     let webview = build_webview(&window, &mut web_context, &settings, proxy.clone());
+    let core = webview.webview();
+
+    let live = Rc::new(browser::Live {
+        block_telemetry: settings.block_telemetry.into(),
+        system_notifications: settings.system_notifications.into(),
+        main_hwnd: (window.hwnd() as isize).into(),
+    });
+    if let Err(e) = browser::hook(&core, &webview.controller(), &webview.environment(), live.clone(), proxy.clone()) {
+        log::error(format!("WebView2 hooks: {e}"));
+    }
+    browser::set_dev_tools(&core, settings.dev_tools);
+
+    let base_image = icons::app_icon(32).expect("app.ico has no 32 px image");
+    let base_icon = icons::Icon::from_image(&base_image).expect("couldn't make the tray icon");
+    let tray = {
+        let p = proxy.clone();
+        Tray::new(base_icon.0, APP_NAME, move |e| {
+            let _ = p.send_event(UserEvent::Tray(e));
+        })
+        .expect("couldn't create the tray icon")
+    };
+
+    let maximized = saved.is_some_and(|s| s.maximized);
+    let mut app = App {
+        window,
+        webview,
+        core,
+        settings,
+        live,
+        tray,
+        proxy: proxy.clone(),
+        base_image,
+        base_icon,
+        badge_icon: None,
+        overlay_icon: None,
+        badge_count: 0,
+        maximized,
+        restore_max: maximized,
+        hide_quests_script: None,
+        balloon: None,
+        first_load: true,
+        start_parked,
+    };
+    app.refresh_menu();
+    app.apply_hide_quests();
 
     // Register Endcord before the first page load, then go to Discord.
     if endcord::enabled() && endcord::current_tag().is_some() {
-        if let Err(e) = endcord::sync(&webview.webview()) {
+        if let Err(e) = endcord::sync(&app.core) {
             log::error(format!("Endcord sync: {e}"));
         }
     }
-    let _ = webview.zoom(settings.zoom);
-    let _ = webview.load_url(settings.start_url());
+    let _ = app.webview.zoom(app.settings.zoom);
+    if app.settings.reduce_motion {
+        browser::set_reduced_motion(&app.core, true);
+    }
+    let _ = app.webview.load_url(app.settings.start_url());
     if endcord::enabled() && (endcord::current_tag().is_none() || endcord::due_for_check()) {
-        check_endcord_in_background(proxy.clone());
+        check_endcord(proxy.clone(), false);
     }
 
     if !start_parked {
-        show(&window, saved.map_or(false, |s| s.maximized));
+        app.show();
     }
-
-    let menu = Menu::new();
-    let open = MenuItem::new(format!("Open {APP_NAME}"), true, None);
-    let load_endcord = CheckMenuItem::new("Load Endcord", true, endcord::enabled(), None);
-    let quit = MenuItem::new("Quit", true, None);
-    let _ = menu.append_items(&[&open, &PredefinedMenuItem::separator(), &load_endcord, &PredefinedMenuItem::separator(), &quit]);
-    let tray: TrayIcon = TrayIconBuilder::new()
-        .with_tooltip(APP_NAME)
-        .with_icon(tray_icon_image())
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .build()
-        .expect("couldn't create the tray icon");
-
-    let mut maximized = saved.map_or(false, |s| s.maximized);
-    let mut restore_max = maximized;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        let _keep = (&tray, &web_context, &instance);
-
+        let _keep = (&web_context, &instance);
         match event {
-            Event::NewEvents(StartCause::Init) => {}
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                save_placement(&window, maximized);
-                if settings.close_to_tray {
-                    window.set_visible(false);
+                if app.settings.close_to_tray {
+                    app.park();
                 } else {
+                    app.save_placement();
                     *control_flow = ControlFlow::Exit;
                 }
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
-                if !window.is_minimized() {
-                    maximized = window.is_maximized();
-                    restore_max = maximized;
+                if !app.window.is_minimized() {
+                    app.maximized = app.window.is_maximized();
+                    app.restore_max = app.maximized;
                 }
             }
-            Event::UserEvent(UserEvent::Show) => show(&window, restore_max),
-            Event::UserEvent(UserEvent::Title(t)) => {
-                window.set_title(&if t.trim().is_empty() { APP_NAME.to_string() } else { format!("{t} — {APP_NAME}") });
-            }
-            Event::UserEvent(UserEvent::EndcordUpdated) => {
-                if let Err(e) = endcord::sync(&webview.webview()) {
-                    log::error(format!("Endcord sync: {e}"));
-                }
-                let _ = webview.reload();
-            }
-            Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            })) => {
-                if window.is_visible() && !window.is_minimized() {
-                    save_placement(&window, maximized);
-                    window.set_visible(false);
-                } else {
-                    show(&window, restore_max);
-                }
-            }
-            Event::UserEvent(UserEvent::Menu(e)) => {
-                if e.id == open.id() {
-                    show(&window, restore_max);
-                } else if e.id == load_endcord.id() {
-                    let on = load_endcord.is_checked();
-                    endcord::set_enabled(on);
-                    if on && endcord::current_tag().is_none() {
-                        check_endcord_in_background(proxy.clone());
-                    } else {
-                        if let Err(e) = endcord::sync(&webview.webview()) {
-                            log::error(format!("Endcord sync: {e}"));
-                        }
-                        let _ = webview.reload();
-                    }
-                } else if e.id == quit.id() {
-                    if window.is_visible() {
-                        save_placement(&window, maximized);
-                    }
+            Event::UserEvent(e) => {
+                if app.handle(e) {
                     *control_flow = ControlFlow::Exit;
                 }
             }
             _ => {}
         }
     });
+}
+
+impl App {
+    fn hwnd(&self) -> HWND {
+        HWND(self.window.hwnd() as *mut _)
+    }
+
+    /// Handles one event. Returns true to quit.
+    fn handle(&mut self, event: UserEvent) -> bool {
+        match event {
+            UserEvent::Show => self.show(),
+            UserEvent::Title(t) => {
+                self.window.set_title(&if t.trim().is_empty() { APP_NAME.to_string() } else { format!("{t} â€” {APP_NAME}") });
+                self.update_badges(util::ping_count(&t));
+            }
+            UserEvent::Tray(TrayEvent::LeftClick) => {
+                if self.window.is_visible() && !self.window.is_minimized() {
+                    self.park();
+                } else {
+                    self.show();
+                }
+            }
+            UserEvent::Tray(TrayEvent::BalloonClicked) => match self.balloon.take() {
+                Some(BalloonAction::Chat) => {
+                    self.show();
+                    browser::notification_clicked();
+                }
+                Some(BalloonAction::OpenUrl(u)) => win::open_url(&u),
+                None => {}
+            },
+            // Windows reports a balloon gone when it moves to the notification centre,
+            // where it can still be clicked, so keep its action until a newer one.
+            UserEvent::Tray(TrayEvent::BalloonGone) => {}
+            UserEvent::Tray(TrayEvent::Command(c)) => return self.command(c),
+            UserEvent::EndcordChecked { result, manual } => match result {
+                Ok(Some(tag)) => {
+                    log::info(format!("Endcord {tag} downloaded"));
+                    self.sync_endcord_and_reload();
+                    if manual {
+                        self.notify_info(&format!("Endcord updated to {tag}."));
+                    }
+                }
+                Ok(None) => {
+                    if manual {
+                        self.notify_info("Endcord is up to date.");
+                    }
+                }
+                Err(e) => {
+                    log::error(format!("Endcord update: {e}"));
+                    if manual {
+                        self.notify(APP_NAME, &format!("Couldn't update Endcord: {e}"), BalloonIcon::Warning, None);
+                    }
+                }
+            },
+            UserEvent::Browser(e) => self.browser_event(e),
+        }
+        false
+    }
+
+    fn browser_event(&mut self, event: BrowserEvent) {
+        match event {
+            BrowserEvent::Notification { title, body } => {
+                let title = if title.trim().is_empty() { APP_NAME.to_string() } else { title };
+                log::info("Notification shown from the tray"); // never the text
+                self.notify(&title, &body, BalloonIcon::None, Some(BalloonAction::Chat));
+            }
+            BrowserEvent::Loaded { success } => {
+                // Re-assert after navigation in case the emulated media resets.
+                if self.settings.reduce_motion {
+                    browser::set_reduced_motion(&self.core, true);
+                }
+                if success && self.first_load {
+                    self.first_load = false;
+                    // Started in the tray: Discord is up, so trim the renderer as when parked.
+                    if self.start_parked && !self.window.is_visible() {
+                        browser::set_memory_low(&self.core, true);
+                    }
+                }
+            }
+            BrowserEvent::RendererFailed => {
+                log::info("Renderer failed; reloading");
+                let _ = self.webview.reload();
+            }
+            BrowserEvent::BrowserExited => {
+                log::info("WebView2 browser process exited");
+                if util::record_crash(&paths::file("browser-crashes.txt"), util::dotnet_ticks(SystemTime::now())) {
+                    self.restart();
+                } else {
+                    // Keeps dying: relaunching again would just loop. Leave it to the user.
+                    self.notify(
+                        APP_NAME,
+                        "Discord's browser keeps crashing. Try turning off hardware acceleration in the settings file, then choose Restart.",
+                        BalloonIcon::Warning,
+                        None,
+                    );
+                    self.show();
+                }
+            }
+            BrowserEvent::Zoom(z) => {
+                if (z - self.settings.zoom).abs() > f64::EPSILON {
+                    self.settings.zoom = z;
+                    self.settings.save();
+                }
+            }
+        }
+    }
+
+    /// Runs a tray menu command. Returns true to quit.
+    fn command(&mut self, c: u32) -> bool {
+        let s = &mut self.settings;
+        match c {
+            cmd::OPEN => self.show(),
+            cmd::LOAD_ENDCORD => {
+                let on = !endcord::enabled();
+                endcord::set_enabled(on);
+                if on && endcord::current_tag().is_none() {
+                    check_endcord(self.proxy.clone(), true);
+                } else {
+                    self.sync_endcord_and_reload();
+                }
+            }
+            cmd::UPDATE_ENDCORD => check_endcord(self.proxy.clone(), true),
+            cmd::ENDCORD_SITE => win::open_url("https://endcord.com"),
+            cmd::REDUCE_MOTION => {
+                s.reduce_motion = !s.reduce_motion;
+                browser::set_reduced_motion(&self.core, s.reduce_motion);
+            }
+            cmd::BLOCK_TELEMETRY => {
+                s.block_telemetry = !s.block_telemetry;
+                self.live.block_telemetry.set(s.block_telemetry); // read per request
+            }
+            cmd::HIDE_QUESTS => {
+                s.hide_quests = !s.hide_quests;
+                self.apply_hide_quests();
+                let _ = self.webview.reload();
+            }
+            cmd::FLASH_ON_PING => s.flash_on_ping = !s.flash_on_ping,
+            cmd::SYSTEM_NOTIFICATIONS => {
+                s.system_notifications = !s.system_notifications;
+                self.live.system_notifications.set(s.system_notifications);
+            }
+            cmd::CLOSE_TO_TRAY => s.close_to_tray = !s.close_to_tray,
+            cmd::DEV_TOOLS => {
+                s.dev_tools = !s.dev_tools;
+                browser::set_dev_tools(&self.core, s.dev_tools);
+            }
+            cmd::CHANNEL_STABLE | cmd::CHANNEL_PTB | cmd::CHANNEL_CANARY => {
+                s.channel = match c {
+                    cmd::CHANNEL_PTB => "ptb",
+                    cmd::CHANNEL_CANARY => "canary",
+                    _ => "stable",
+                }
+                .into();
+                let _ = self.webview.load_url(s.start_url());
+            }
+            cmd::EDIT_SETTINGS => {
+                s.save(); // make sure the file exists with every key
+                win::shell_open(&paths::file("settings.json").display().to_string(), Some("notepad.exe"));
+                self.notify_info("Save the file, then choose Restart from the tray menu to apply it.");
+            }
+            cmd::DATA_FOLDER => win::shell_open(&paths::data_dir().display().to_string(), None),
+            cmd::STARTUP => win::set_startup(win::startup_command().is_none()),
+            // HTTP and Cache Storage only. Cookies, localStorage and IndexedDB, where the
+            // login lives, are left alone.
+            cmd::CLEAR_CACHE => browser::clear_cache_and_reload(&self.core),
+            cmd::ABOUT => win::open_url(WEBSITE),
+            cmd::RESTART => self.restart(),
+            cmd::QUIT => {
+                if self.window.is_visible() {
+                    self.save_placement();
+                }
+                return true;
+            }
+            _ => return false,
+        }
+        if (cmd::REDUCE_MOTION..=cmd::CHANNEL_CANARY).contains(&c) {
+            self.settings.save();
+        }
+        self.refresh_menu();
+        false
+    }
+
+    fn refresh_menu(&self) {
+        let s = &self.settings;
+        let ch = s.channel.as_str();
+        self.tray.set_menu(vec![
+            Entry::item(cmd::OPEN, format!("Open {APP_NAME}")),
+            Entry::Separator,
+            Entry::sub(
+                "Endcord",
+                vec![
+                    Entry::check(cmd::LOAD_ENDCORD, "Load Endcord", endcord::enabled()),
+                    Entry::item(cmd::UPDATE_ENDCORD, "Update Endcord now"),
+                    Entry::item(cmd::ENDCORD_SITE, "Endcord website"),
+                ],
+            ),
+            Entry::sub(
+                "Settings",
+                vec![
+                    Entry::check(cmd::REDUCE_MOTION, "Reduce motion", s.reduce_motion),
+                    Entry::check(cmd::BLOCK_TELEMETRY, "Block Discord telemetry", s.block_telemetry),
+                    Entry::check(cmd::HIDE_QUESTS, "Hide Quests", s.hide_quests),
+                    Entry::check(cmd::FLASH_ON_PING, "Flash taskbar on new pings", s.flash_on_ping),
+                    Entry::sub(
+                        "Discord build",
+                        vec![
+                            Entry::check(cmd::CHANNEL_STABLE, "Stable", ch != "ptb" && ch != "canary"),
+                            Entry::check(cmd::CHANNEL_PTB, "PTB (public test)", ch == "ptb"),
+                            Entry::check(cmd::CHANNEL_CANARY, "Canary (alpha)", ch == "canary"),
+                        ],
+                    ),
+                    Entry::check(cmd::SYSTEM_NOTIFICATIONS, "Use Windows notifications", s.system_notifications),
+                    Entry::check(cmd::CLOSE_TO_TRAY, "Close button keeps Endfeather in the tray", s.close_to_tray),
+                    Entry::check(cmd::DEV_TOOLS, "Developer tools (F12)", s.dev_tools),
+                    Entry::Separator,
+                    Entry::item(cmd::EDIT_SETTINGS, "Edit settings file (proxy and more)â€¦"),
+                    Entry::item(cmd::DATA_FOLDER, "Open data folder"),
+                ],
+            ),
+            Entry::check(cmd::STARTUP, "Start with Windows (parked in tray)", win::startup_command().is_some()),
+            Entry::item(cmd::CLEAR_CACHE, "Clear cache (stay signed in)"),
+            Entry::Separator,
+            Entry::item(cmd::ABOUT, format!("About Endfeather {VERSION}")),
+            Entry::Separator,
+            Entry::item(cmd::RESTART, "Restart"),
+            Entry::item(cmd::QUIT, "Quit"),
+        ]);
+    }
+
+    fn apply_hide_quests(&mut self) {
+        if self.settings.hide_quests && self.hide_quests_script.is_none() {
+            self.hide_quests_script = browser::add_startup_script(&self.core, browser::HIDE_QUESTS_SCRIPT);
+            if self.hide_quests_script.is_none() {
+                log::error("Couldn't add the Hide Quests script");
+            }
+        } else if !self.settings.hide_quests {
+            if let Some(id) = self.hide_quests_script.take() {
+                browser::remove_startup_script(&self.core, &id);
+            }
+        }
+    }
+
+    fn sync_endcord_and_reload(&self) {
+        if let Err(e) = endcord::sync(&self.core) {
+            log::error(format!("Endcord sync: {e}"));
+        }
+        let _ = self.webview.reload();
+    }
+
+    fn notify_info(&mut self, text: &str) {
+        self.notify(APP_NAME, text, BalloonIcon::Info, None);
+    }
+
+    fn notify(&mut self, title: &str, text: &str, icon: BalloonIcon, action: Option<BalloonAction>) {
+        self.balloon = action;
+        self.tray.notify(title, text, icon);
+    }
+
+    // ---- unread badges ----
+
+    /// Discord's title carries the ping count and keeps updating while parked, so the
+    /// tray icon, taskbar overlay and tooltip mirror it.
+    fn update_badges(&mut self, count: u32) {
+        if count == self.badge_count {
+            return;
+        }
+        let more = count > self.badge_count;
+        self.badge_count = count;
+
+        // Swap the shown icons before dropping (destroying) the old ones.
+        let tray_icon = (count > 0).then(|| icons::Icon::from_image(&icons::tray_badge(&self.base_image, count))).flatten();
+        self.tray.set_icon(tray_icon.as_ref().map_or(self.base_icon.0, |i| i.0));
+        self.badge_icon = tray_icon;
+        self.tray.set_tip(&if count == 0 {
+            APP_NAME.to_string()
+        } else {
+            format!("{APP_NAME} â€” {count} ping{}", if count == 1 { "" } else { "s" })
+        });
+
+        let overlay = (count > 0).then(|| icons::Icon::from_image(&icons::overlay_badge(count))).flatten();
+        win::set_overlay(self.hwnd(), overlay.as_ref().map(|i| i.0), &if count == 0 { String::new() } else { format!("{count} unread") });
+        self.overlay_icon = overlay;
+
+        if more && self.settings.flash_on_ping && self.window.is_visible() && win::foreground() != self.hwnd() {
+            win::flash_taskbar(self.hwnd());
+        }
+    }
+
+    // ---- window ----
+
+    fn show(&mut self) {
+        browser::set_memory_low(&self.core, false);
+        self.window.set_visible(true);
+        if self.window.is_minimized() {
+            self.window.set_minimized(false);
+        }
+        if self.restore_max {
+            self.window.set_maximized(true);
+        }
+        self.window.set_focus();
+    }
+
+    /// Hides to the tray. Discord keeps running, and Chromium trims its memory.
+    fn park(&mut self) {
+        self.save_placement();
+        self.window.set_visible(false);
+        browser::set_memory_low(&self.core, true);
+    }
+
+    fn save_placement(&self) {
+        let w = &self.window;
+        if w.is_minimized() || self.maximized {
+            // Keep the last normal bounds; only record that it was maximized.
+            if let Some(mut s) = WindowState::load() {
+                s.maximized = self.maximized;
+                s.save();
+            }
+            return;
+        }
+        let (Ok(p), z) = (w.outer_position(), w.outer_size()) else { return };
+        WindowState { x: p.x, y: p.y, width: z.width, height: z.height, maximized: false }.save();
+    }
+
+    /// Starts a new copy once this one has exited, in the same state.
+    fn restart(&mut self) {
+        let parked = !self.window.is_visible();
+        if !parked {
+            self.save_placement();
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            relaunch_after_exit(&exe, if parked { "--tray" } else { "" });
+        }
+        std::process::exit(0);
+    }
+}
+
+/// Launches `exe` after this process exits, so the single-instance lock is free by then.
+fn relaunch_after_exit(exe: &std::path::Path, args: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let pid = std::process::id();
+    let script = format!(
+        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($p) {{ $p.WaitForExit(15000) | Out-Null }}; \
+         Start-Process -FilePath '{}' {}",
+        exe.display().to_string().replace('\'', "''"),
+        if args.is_empty() { String::new() } else { format!("-ArgumentList '{args}'") }
+    );
+    let _ = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
 }
 
 fn build_webview(window: &Window, context: &mut WebContext, settings: &Settings, proxy: EventLoopProxy<UserEvent>) -> WebView {
@@ -208,7 +609,7 @@ fn build_webview(window: &Window, context: &mut WebContext, settings: &Settings,
 
     WebViewBuilder::new_with_web_context(context)
         .with_background_color((49, 51, 56, 255)) // Discord-ish grey, no white flash
-        .with_devtools(settings.dev_tools)
+        .with_devtools(true) // switched per setting after start, so the toggle needs no restart
         .with_autoplay(true)
         .with_additional_browser_args(args)
         .with_browser_extensions_enabled(true)
@@ -219,7 +620,7 @@ fn build_webview(window: &Window, context: &mut WebContext, settings: &Settings,
             if url.starts_with("about:") || util::is_discord_host(&url) {
                 NewWindowResponse::Allow // a Discord pop-out
             } else {
-                open_in_browser(&url); // a posted link
+                win::open_url(&url); // a posted link
                 NewWindowResponse::Deny
             }
         })
@@ -227,26 +628,11 @@ fn build_webview(window: &Window, context: &mut WebContext, settings: &Settings,
         .expect("couldn't start WebView2 (is the WebView2 Runtime installed?)")
 }
 
-fn check_endcord_in_background(proxy: EventLoopProxy<UserEvent>) {
-    std::thread::spawn(move || match endcord::update() {
-        Ok(Some(tag)) => {
-            log::info(format!("Endcord {tag} downloaded"));
-            let _ = proxy.send_event(UserEvent::EndcordUpdated);
-        }
-        Ok(None) => {}
-        Err(e) => log::error(format!("Endcord update: {e}")),
+fn check_endcord(proxy: EventLoopProxy<UserEvent>, manual: bool) {
+    std::thread::spawn(move || {
+        let result = endcord::update();
+        let _ = proxy.send_event(UserEvent::EndcordChecked { result, manual });
     });
-}
-
-fn show(window: &Window, maximized: bool) {
-    window.set_visible(true);
-    if window.is_minimized() {
-        window.set_minimized(false);
-    }
-    if maximized {
-        window.set_maximized(true);
-    }
-    window.set_focus();
 }
 
 /// Puts the window where window.txt says, if that's still on a screen. window.txt
@@ -273,44 +659,4 @@ fn restore_placement(window: &Window, saved: Option<WindowState>) {
     let (fw, fh) = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
     window.set_inner_size(PhysicalSize::new(s.width.saturating_sub(fw).max(560), s.height.saturating_sub(fh).max(480)));
     window.set_outer_position(PhysicalPosition::new(s.x, s.y));
-}
-
-fn save_placement(window: &Window, maximized: bool) {
-    if window.is_minimized() || maximized {
-        // Keep the last normal bounds; only record that it was maximized.
-        if let Some(mut s) = WindowState::load() {
-            s.maximized = maximized;
-            s.save();
-        }
-        return;
-    }
-    let (Ok(p), z) = (window.outer_position(), window.outer_size()) else { return };
-    WindowState { x: p.x, y: p.y, width: z.width, height: z.height, maximized: false }.save();
-}
-
-fn open_in_browser(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return;
-    }
-    use windows::{core::HSTRING, Win32::UI::Shell::ShellExecuteW, Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL};
-    unsafe {
-        ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
-    }
-}
-
-/// The largest image in app.ico at or under `max` pixels, as RGBA.
-fn load_icon(max: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let dir = ico::IconDir::read(std::io::Cursor::new(ICON)).ok()?;
-    let entry = dir
-        .entries()
-        .iter()
-        .filter(|e| e.width() <= max)
-        .max_by_key(|e| e.width())?;
-    let img = entry.decode().ok()?;
-    Some((img.rgba_data().to_vec(), img.width(), img.height()))
-}
-
-fn tray_icon_image() -> tray_icon::Icon {
-    let (rgba, w, h) = load_icon(32).expect("app.ico has no icon");
-    tray_icon::Icon::from_rgba(rgba, w, h).expect("bad tray icon")
 }
