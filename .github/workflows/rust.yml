@@ -1,0 +1,27 @@
+name: rust
+
+# Builds and tests the Rust rewrite in rust/. The C# app is still the one released.
+on:
+  push:
+    paths: ["rust/**", "app.ico", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["rust/**", "app.ico", ".github/workflows/rust.yml"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: cargo test --release
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: endfeather-rust
+          path: rust/target/release/endfeather.exe

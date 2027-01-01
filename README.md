@@ -12,9 +12,8 @@ panel into Discord.
 ## Download
 
 Get `Endfeather.exe` from the [website](https://upwraps.pages.dev/endfeather/) or the
-[latest release](https://github.com/upwraps/Endfeather/releases/latest). It needs the
-[.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). The exe
-isn't code-signed, so SmartScreen may ask you to confirm the first time you run it.
+[latest release](https://github.com/upwraps/Endfeather/releases/latest). It runs on
+Windows 10 or 11 with nothing else to install. The exe isn't code-signed, so SmartScreen may ask you to confirm the first time you run it.
 
 You can run the exe from anywhere, or choose **Install to Start menu** in the tray
 to install it per-user (no admin). After that it updates itself: once a day it checks
@@ -27,8 +26,8 @@ scoop bucket add endfeather https://github.com/upwraps/Endfeather
 scoop install endfeather
 ```
 
-To publish a release, push a tag such as `v1.2.0`. The `release` workflow builds the
-single-file exe, attaches it with its SHA256SUMS and updates the Scoop manifest.
+To publish a release, push a tag such as `v2.0.1`. The `release` workflow builds the
+exe from `rust/`, attaches it with its SHA256SUMS and updates the Scoop manifest.
 The website lives in `docs/` and is published twice: by GitHub Pages, and as
 `/endfeather/` on upwraps.pages.dev (copy `docs/` into that site's `endfeather/`
 folder after changing the page). Version and notes load from GitHub, so a release
@@ -38,19 +37,21 @@ tagging; the release fails without it.
 
 ## Build
 
-You need Windows 10 or 11 with the WebView2 runtime (it ships with Windows) and the
-[.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
+Endfeather is written in Rust, in the `rust/` folder. You need Windows 10 or 11,
+[Rust](https://rustup.rs) and the Visual Studio C++ build tools.
 
 ```powershell
 git clone https://github.com/upwraps/Endfeather
-cd Endfeather
-dotnet build -c Release
-bin\Release\net8.0-windows\Endfeather.exe
+cd Endfeather\rust
+cargo build --release
+target\release\endfeather.exe
 ```
 
-Run the tests with `dotnet test tests/Endfeather.Tests`. Each push to `main` also
-builds and tests in GitHub Actions. The exe is attached to the run as
-the `Endfeather` artifact.
+Run the tests with `cargo test --release`. Each push that touches `rust/` also builds
+and tests in GitHub Actions, and attaches the exe to the run.
+
+Versions 1.x were written in C# on .NET 8. That code is still in the repository root
+for reference.
 
 Your session, settings and the downloaded Endcord copy are kept in
 `%LocalAppData%\Endfeather`.
