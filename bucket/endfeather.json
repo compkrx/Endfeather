@@ -1,10 +1,10 @@
 {
-  "version": "1.8.3",
+  "version": "2.0.0",
   "description": "Light Discord client for Windows with the Endcord mod built in",
   "homepage": "https://upwraps.pages.dev/endfeather/",
   "license": "MIT",
-  "url": "https://github.com/upwraps/Endfeather/releases/download/v1.8.3/Endfeather.exe",
-  "hash": "a44edf04ce66bec4c0aae9e3dfae477f5d1acdbaad1c19d915c2fb3337508e8c",
+  "url": "https://github.com/upwraps/Endfeather/releases/download/v2.0.0/Endfeather.exe",
+  "hash": "6d2c36aa7c900a532555d7cc12f2629749296ca42218e3ba7e1525254c202595",
   "bin": "Endfeather.exe",
   "shortcuts": [
     [
